@@ -1,13 +1,20 @@
 # IdleFrame configuration.
 # Copy to:  Windows  %APPDATA%\IdleFrame\config.toml
 #           Linux    ~/.config/idleframe/config.toml
-# then pick "Reload config" from the tray icon (Windows) or restart.
+# then restart IdleFrame. Choices made in the settings window are saved to
+# settings.toml next to it and take priority.
 
-theme = ""                  # ridge | lunar | starfield | mono ; "" = last pick from the tray
+theme = "ridge"             # ridge lunar starfield mono sigil thorn seraph nova
 interval_ms = 1000          # sample + redraw period
 clock_24h = true
 show_seconds = true
 pause_when_covered = true   # skip drawing a monitor while a maximised/fullscreen window covers it
+
+accent = "mono"             # mono | ice | mint | amber | rose
+position = "auto"           # auto | left | right
+fahrenheit = false
+motion = true               # smooth values, hover highlight, theme cross-fade
+battery_saver = true        # no animation on battery
 
 card = true                 # show the art card (moon / planet, or your own images)
 cards_dir = ""              # folder of .png/.jpg; "" = the "cards" folder next to this file

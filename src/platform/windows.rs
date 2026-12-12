@@ -9,9 +9,11 @@
 //!   children of Progman, ordered below the icon view (SHELLDLL_DefView) and
 //!   above the WorkerW that paints the normal wallpaper.
 
-use crate::canvas::{Canvas, Rect};
-use crate::layout::Monitor;
+use crate::canvas::{mix, Canvas, Rect};
+use super::win_settings::SettingsWindow;
+use crate::layout::{Monitor, Widget};
 use crate::render::Screen;
+use crate::ui::Action;
 use crate::App;
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -21,13 +23,14 @@ use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-fn wide(s: &str) -> Vec<u16> {
+pub(super) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
@@ -41,19 +44,33 @@ struct Wall {
 thread_local! {
     static WALLS: RefCell<Vec<Wall>> = const { RefCell::new(Vec::new()) };
     static REBUILD_AT: Cell<Option<Instant>> = const { Cell::new(None) };
-    static RELOAD: Cell<bool> = const { Cell::new(false) };
     static WAKE: Cell<bool> = const { Cell::new(false) };
-    static THEME_PICK: Cell<Option<usize>> = const { Cell::new(None) };
-    static THEME_NOW: Cell<usize> = const { Cell::new(0) };
+    static COMMAND: Cell<usize> = const { Cell::new(0) };
+    static MENU: Cell<MenuState> = const { Cell::new(MenuState { theme: 0, paused: false }) };
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
+}
+
+#[derive(Clone, Copy)]
+struct MenuState {
+    theme: usize,
+    paused: bool,
 }
 
 static HOST: AtomicIsize = AtomicIsize::new(0);
 
 const WM_TRAY: u32 = WM_APP + 1;
-const ID_RELOAD: usize = 1;
+/// Sent by a second launch of the exe: show the settings window.
+const WM_SHOW_SETTINGS: u32 = WM_APP + 2;
+
+const ID_SETTINGS: usize = 1;
 const ID_QUIT: usize = 2;
+const ID_PAUSE: usize = 3;
+const ID_AUTOSTART: usize = 4;
+const ID_CARDS: usize = 5;
+const ID_UPDATES: usize = 6;
 const ID_THEME0: usize = 100;
+
+const RELEASES_URL: &str = "https://github.com/Vishalk1604/IdleFrame/releases";
 
 fn schedule_rebuild(ms: u64) {
     REBUILD_AT.with(|r| r.set(Some(Instant::now() + Duration::from_millis(ms))));
@@ -61,7 +78,7 @@ fn schedule_rebuild(ms: u64) {
 
 // ------------------------------------------------------------------ painting
 
-unsafe fn blit(hdc: HDC, cv: &Canvas, r: Rect) {
+pub(super) unsafe fn blit(hdc: HDC, cv: &Canvas, r: Rect) {
     let r = r.intersect(&cv.bounds());
     if r.is_empty() {
         return;
@@ -147,50 +164,18 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         WM_TRAY => {
             let ev = (lp & 0xFFFF) as u32;
-            if ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU || ev == WM_LBUTTONUP {
-                let menu = CreatePopupMenu();
-                let r = wide("Reload config");
-                let q = wide("Quit IdleFrame");
-                let sub = CreatePopupMenu();
-                let cur = THEME_NOW.with(|t| t.get());
-                for (i, (_, label)) in crate::theme::THEMES.iter().enumerate() {
-                    let l = wide(label);
-                    let flags = if i == cur { MF_STRING | MF_CHECKED } else { MF_STRING };
-                    AppendMenuW(sub, flags, ID_THEME0 + i, l.as_ptr());
-                }
-                let tl = wide("Theme");
-                AppendMenuW(menu, MF_POPUP, sub as usize, tl.as_ptr());
-                AppendMenuW(menu, MF_STRING, ID_RELOAD, r.as_ptr());
-                AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-                AppendMenuW(menu, MF_STRING, ID_QUIT, q.as_ptr());
-                let mut pt = POINT { x: 0, y: 0 };
-                GetCursorPos(&mut pt);
-                SetForegroundWindow(hwnd);
-                let cmd = TrackPopupMenu(
-                    menu,
-                    TPM_RETURNCMD | TPM_RIGHTBUTTON,
-                    pt.x,
-                    pt.y,
-                    0,
-                    hwnd,
-                    std::ptr::null(),
-                );
-                DestroyMenu(menu);
-                match cmd as usize {
-                    ID_RELOAD => {
-                        RELOAD.with(|r| r.set(true));
-                        schedule_rebuild(0);
-                    }
-                    ID_QUIT => {
-                        DestroyWindow(hwnd);
-                    }
-                    c if c >= ID_THEME0 && c < ID_THEME0 + crate::theme::THEMES.len() => {
-                        THEME_PICK.with(|t| t.set(Some(c - ID_THEME0)));
-                        schedule_rebuild(0);
-                    }
-                    _ => {}
+            if ev == WM_LBUTTONUP {
+                COMMAND.with(|c| c.set(ID_SETTINGS));
+            } else if ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU {
+                let cmd = tray_menu(hwnd);
+                if cmd != 0 {
+                    COMMAND.with(|c| c.set(cmd));
                 }
             }
+            0
+        }
+        WM_SHOW_SETTINGS => {
+            COMMAND.with(|c| c.set(ID_SETTINGS));
             0
         }
         WM_CLOSE => {
@@ -205,6 +190,93 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     }
 }
 
+unsafe fn tray_menu(hwnd: HWND) -> usize {
+    let st = MENU.with(|m| m.get());
+    let menu = CreatePopupMenu();
+    let item = |m: HMENU, flags: u32, id: usize, text: &str| {
+        let t = wide(text);
+        AppendMenuW(m, MF_STRING | flags, id, t.as_ptr());
+    };
+    let check = |on: bool| if on { MF_CHECKED } else { 0 };
+    let sep = |m: HMENU| AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
+    item(menu, 0, ID_SETTINGS, "Settings…");
+    let sub = CreatePopupMenu();
+    for (i, (_, label)) in crate::theme::THEMES.iter().enumerate() {
+        item(sub, check(i == st.theme), ID_THEME0 + i, label);
+    }
+    let tl = wide("Theme");
+    AppendMenuW(menu, MF_POPUP, sub as usize, tl.as_ptr());
+    sep(menu);
+    item(menu, check(st.paused), ID_PAUSE, "Pause updates");
+    item(menu, check(autostart_enabled()), ID_AUTOSTART, "Start with Windows");
+    item(menu, 0, ID_CARDS, "Open card pictures folder");
+    item(menu, 0, ID_UPDATES, "Check for updates");
+    sep(menu);
+    item(menu, 0, ID_QUIT, "Quit IdleFrame");
+    SetMenuDefaultItem(menu, ID_SETTINGS as u32, 0);
+    let mut pt = POINT { x: 0, y: 0 };
+    GetCursorPos(&mut pt);
+    SetForegroundWindow(hwnd);
+    let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, std::ptr::null());
+    DestroyMenu(menu);
+    cmd as usize
+}
+
+/// The exe's own icon (resource 1) at the given pixel size.
+pub(super) unsafe fn load_icon(hinst: HINSTANCE, size: i32) -> HICON {
+    let h = LoadImageW(hinst, 1 as *const u16, IMAGE_ICON, size, size, LR_DEFAULTCOLOR) as HICON;
+    if h.is_null() {
+        LoadIconW(std::ptr::null_mut(), IDI_APPLICATION)
+    } else {
+        h
+    }
+}
+
+unsafe fn open_path(target: &str) {
+    let verb = wide("open");
+    let t = wide(target);
+    ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), t.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
+}
+
+fn on_battery() -> bool {
+    unsafe {
+        let mut p: SYSTEM_POWER_STATUS = std::mem::zeroed();
+        GetSystemPowerStatus(&mut p) != 0 && p.ACLineStatus == 0
+    }
+}
+
+/// True if the mouse is over the bare desktop (not another window).
+unsafe fn over_desktop(pt: POINT) -> bool {
+    let w = WindowFromPoint(pt);
+    if w.is_null() {
+        return false;
+    }
+    let root = GetAncestor(w, GA_ROOT);
+    let mut cls = [0u16; 64];
+    let n = GetClassNameW(root, cls.as_mut_ptr(), cls.len() as i32) as usize;
+    matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "Progman" | "WorkerW" | "IdleFrameWall")
+}
+
+/// The tile under the mouse, as (wall index, widget).
+unsafe fn tile_under_mouse() -> Option<(usize, Widget)> {
+    let mut pt = POINT { x: 0, y: 0 };
+    if GetCursorPos(&mut pt) == 0 {
+        return None;
+    }
+    let found = WALLS.with(|w| {
+        w.borrow().iter().enumerate().find_map(|(i, wall)| {
+            let (x, y) = (pt.x - wall.mon.x, pt.y - wall.mon.y);
+            wall.screen
+                .layout
+                .widgets
+                .iter()
+                .find(|(k, r)| !matches!(k, Widget::Card | Widget::Clock) && x >= r.x && x < r.right() && y >= r.y && y < r.bottom())
+                .map(|(k, _)| (i, *k))
+        })
+    })?;
+    over_desktop(pt).then_some(found)
+}
+
 unsafe fn add_tray(hwnd: HWND) {
     let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
     nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
@@ -212,7 +284,7 @@ unsafe fn add_tray(hwnd: HWND) {
     nid.uID = 1;
     nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     nid.uCallbackMessage = WM_TRAY;
-    nid.hIcon = LoadIconW(std::ptr::null_mut(), IDI_APPLICATION);
+    nid.hIcon = load_icon(GetModuleHandleW(std::ptr::null()), GetSystemMetrics(SM_CXSMICON));
     let tip = wide("IdleFrame");
     nid.szTip[..tip.len()].copy_from_slice(&tip);
     Shell_NotifyIconW(NIM_ADD, &nid);
@@ -405,9 +477,61 @@ impl Backend {
         }
     }
 
+    /// Redraw everything for new settings, cross-fading from what is on screen.
+    /// The windows are kept, so nothing flashes.
+    unsafe fn restyle(&mut self, app: &mut App) {
+        let mons = monitors();
+        let same = WALLS.with(|w| w.borrow().iter().map(|x| &x.mon).eq(mons.iter()));
+        if !same || !self.healthy() {
+            self.build(app);
+            return;
+        }
+        let mut next = app.build_screens(&mons);
+        for s in next.iter_mut() {
+            app.render(s);
+        }
+        let targets: Vec<(HWND, bool)> = WALLS.with(|w| w.borrow().iter().map(|x| (x.hwnd, x.covered)).collect());
+        const STEPS: u32 = 10;
+        let fade = if app.cfg.motion { STEPS } else { 0 };
+        for step in 1..fade {
+            let a = step * 255 / STEPS;
+            let started = Instant::now();
+            for (i, (hwnd, covered)) in targets.iter().enumerate() {
+                if *covered {
+                    continue;
+                }
+                let mixed = WALLS.with(|w| {
+                    let walls = w.borrow();
+                    let old = &walls[i].screen.canvas;
+                    let mut cv = Canvas::new(old.w, old.h);
+                    for (p, (o, n)) in cv.px.iter_mut().zip(old.px.iter().zip(&next[i].canvas.px)) {
+                        *p = mix(*o, *n, a);
+                    }
+                    cv
+                });
+                let hdc = GetDC(*hwnd);
+                if !hdc.is_null() {
+                    blit(hdc, &mixed, mixed.bounds());
+                    ReleaseDC(*hwnd, hdc);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(22).saturating_sub(started.elapsed()));
+        }
+        WALLS.with(|w| {
+            for (wall, screen) in w.borrow_mut().iter_mut().zip(next) {
+                wall.screen = screen;
+            }
+        });
+        for (i, (hwnd, _)) in targets.iter().enumerate() {
+            let hdc = GetDC(*hwnd);
+            if !hdc.is_null() {
+                WALLS.with(|w| blit(hdc, &w.borrow()[i].screen.canvas, w.borrow()[i].screen.canvas.bounds()));
+                ReleaseDC(*hwnd, hdc);
+            }
+        }
+    }
+
     unsafe fn build(&mut self, app: &mut App) {
-        let cur = crate::theme::THEMES.iter().position(|t| t.0 == app.theme.name).unwrap_or(0);
-        THEME_NOW.with(|t| t.set(cur));
         self.destroy_walls();
         let mons = monitors();
         self.host = find_host();
@@ -561,13 +685,18 @@ impl Backend {
     }
 
     unsafe fn render(&self, app: &mut App, full: bool) {
+        self.render_some(app, full, &|_, _| true);
+    }
+
+    unsafe fn render_some(&self, app: &mut App, full: bool, which: &dyn Fn(usize, Widget) -> bool) {
         let jobs: Vec<(HWND, Vec<Rect>)> = WALLS.with(|w| {
             let mut walls = w.borrow_mut();
             walls
                 .iter_mut()
-                .filter(|wall| full || !wall.covered)
-                .map(|wall| {
-                    let dirty = app.render(&mut wall.screen);
+                .enumerate()
+                .filter(|(_, wall)| full || !wall.covered)
+                .map(|(i, wall)| {
+                    let dirty = app.render_some(&mut wall.screen, &|k| which(i, k));
                     (
                         wall.hwnd,
                         if full {
@@ -604,12 +733,21 @@ impl Backend {
     }
 }
 
-pub fn run(mut app: App) {
+pub fn run(mut app: App, mut want_settings: bool) {
     unsafe {
         let name = wide("Local\\IdleFrame.Singleton");
         let _mutex = CreateMutexW(std::ptr::null(), 1, name.as_ptr());
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            crate::log("IdleFrame is already running");
+            // a second launch just brings up the settings of the first one
+            SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let cls = wide("IdleFrameHost");
+            let other = FindWindowW(cls.as_ptr(), std::ptr::null());
+            if !other.is_null() {
+                let mut pid = 0;
+                GetWindowThreadProcessId(other, &mut pid);
+                AllowSetForegroundWindow(pid);
+                PostMessageW(other, WM_SHOW_SETTINGS, 0, 0);
+            }
             return;
         }
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -681,28 +819,108 @@ pub fn run(mut app: App) {
         };
         app.tick();
         be.build(&mut app);
+        refresh_autostart();
+        if !crate::config::settings_path().exists() {
+            // first run: show the settings so people know they are there
+            app.set("welcomed", toml::Value::Boolean(true));
+            want_settings = true;
+        }
+
+        let mut settings: Option<SettingsWindow> = None;
+        let mut paused = false;
+        let mut restyle = false;
+        let mut hover: Option<(usize, Widget, f32)> = None;
         let mut last_mons = monitors();
         let mut next_mon_check = Instant::now() + Duration::from_secs(5);
         let mut next_tick = Instant::now();
+        let mut next_hover = Instant::now();
+        let mut battery = on_battery();
 
         let mut msg: MSG = std::mem::zeroed();
         'outer: loop {
+            let theme = crate::theme::THEMES.iter().position(|t| t.0 == app.theme.name).unwrap_or(0);
+            MENU.with(|m| m.set(MenuState { theme, paused }));
+            let motion = app.cfg.motion && !(battery && app.cfg.battery_saver) && !paused;
+
+            // ---- commands from the tray menu and the settings window
+            let mut action = settings.as_mut().and_then(|w| w.take_click());
+            match COMMAND.with(|c| c.replace(0)) {
+                ID_SETTINGS => want_settings = true,
+                ID_QUIT => action = Some(Action::Quit),
+                ID_PAUSE => paused = !paused,
+                ID_AUTOSTART => action = Some(Action::Autostart(!autostart_enabled())),
+                ID_CARDS => action = Some(Action::OpenCards),
+                ID_UPDATES => action = Some(Action::Updates),
+                c if c >= ID_THEME0 && c < ID_THEME0 + crate::theme::THEMES.len() => {
+                    let name = crate::theme::THEMES[c - ID_THEME0].0;
+                    action = Some(Action::Set("theme", toml::Value::String(name.into())));
+                }
+                _ => {}
+            }
+            match action {
+                Some(Action::Set(key, value)) => {
+                    app.set(key, value);
+                    restyle = true;
+                    if let Some(w) = settings.as_mut() {
+                        w.refresh();
+                        w.update(&mut app); // show the new state before the fade
+                    }
+                }
+                Some(Action::Autostart(on)) => {
+                    if let Err(e) = set_autostart(on) {
+                        crate::log(&format!("autostart: {e}"));
+                    }
+                    if let Some(w) = settings.as_mut() {
+                        w.refresh();
+                    }
+                }
+                Some(Action::OpenCards) => {
+                    let d = crate::config::cards_dir(&app.cfg);
+                    let _ = std::fs::create_dir_all(&d);
+                    open_path(&d.to_string_lossy());
+                }
+                Some(Action::OpenConfig) => {
+                    let d = crate::config::config_dir();
+                    let _ = std::fs::create_dir_all(&d);
+                    open_path(&d.to_string_lossy());
+                }
+                Some(Action::Updates) => open_path(RELEASES_URL),
+                Some(Action::Quit) => {
+                    DestroyWindow(host);
+                }
+                None => {}
+            }
+            if std::mem::take(&mut want_settings) {
+                match settings.as_ref() {
+                    Some(w) if !w.closed() => w.focus(),
+                    _ => settings = SettingsWindow::open(hinst),
+                }
+            }
+            if settings.as_ref().is_some_and(|w| w.closed()) {
+                settings = None;
+                app.fonts.clear_cache();
+            }
+            if let Some(w) = settings.as_mut() {
+                w.update(&mut app);
+            }
+            if std::mem::take(&mut restyle) {
+                hover = None;
+                be.restyle(&mut app);
+            }
+
+            // ---- rebuilds, monitors and the once-a-second sample
             let now = Instant::now();
             if let Some(t) = REBUILD_AT.with(|r| r.get()) {
                 if now >= t {
                     REBUILD_AT.with(|r| r.set(None));
-                    if RELOAD.with(|r| r.replace(false)) {
-                        app.reload_config();
-                    }
-                    if let Some(i) = THEME_PICK.with(|t| t.take()) {
-                        app.set_theme(crate::theme::THEMES[i].0);
-                    }
+                    hover = None;
                     be.build(&mut app);
                     last_mons = monitors();
                 }
             }
             if now >= next_mon_check {
                 next_mon_check = now + Duration::from_secs(5);
+                battery = on_battery();
                 let m = monitors();
                 if m != last_mons || !be.healthy() {
                     schedule_rebuild(300);
@@ -710,28 +928,80 @@ pub fn run(mut app: App) {
             }
             let woke = WAKE.with(|w| w.replace(false));
             if now >= next_tick || woke {
-                if now >= next_tick {
+                if now >= next_tick && !paused {
                     app.tick();
+                    if motion {
+                        app.start_animation();
+                    }
                     if app.take_rebuild() {
                         schedule_rebuild(0);
                     }
                 }
                 be.update_covered(app.cfg.pause_when_covered);
-                be.render(&mut app, false);
-                let iv = app.cfg.interval_ms.clamp(250, 60_000);
-                let ms = if iv == 1000 {
-                    // align to the wall clock so seconds tick on time
-                    1000 - chrono::Local::now().timestamp_subsec_millis().min(999) as u64 + 8
-                } else {
-                    iv
+                app.animate();
+                if !paused {
+                    be.render(&mut app, false);
+                }
+                if now >= next_tick {
+                    let iv = app.cfg.interval_ms.clamp(250, 60_000);
+                    let ms = if iv == 1000 {
+                        // align to the wall clock so seconds tick on time
+                        1000 - chrono::Local::now().timestamp_subsec_millis().min(999) as u64 + 8
+                    } else {
+                        iv
+                    };
+                    next_tick = Instant::now() + Duration::from_millis(ms);
+                }
+            } else if app.animating() {
+                app.animate();
+                be.render_some(&mut app, false, &|_, k| matches!(k, Widget::Cpu | Widget::Gpu));
+            }
+
+            // ---- hover highlight
+            if motion && now >= next_hover {
+                let under = tile_under_mouse();
+                let fading = match (hover, under) {
+                    (None, None) => false,
+                    (None, Some((i, k))) => {
+                        hover = Some((i, k, 0.0));
+                        true
+                    }
+                    (Some((i, k, a)), u) => {
+                        let on = u == Some((i, k));
+                        let next = (a + if on { 0.25 } else { -0.25 }).clamp(0.0, 1.0);
+                        if next != a {
+                            WALLS.with(|w| {
+                                if let Some(wall) = w.borrow_mut().get_mut(i) {
+                                    wall.screen.hover = (next > 0.0).then_some((k, next));
+                                }
+                            });
+                            be.render_some(&mut app, false, &|j, w| j == i && w == k);
+                        }
+                        hover = if next > 0.0 || on { Some((i, k, next)) } else { None };
+                        next != a
+                    }
                 };
-                next_tick = Instant::now() + Duration::from_millis(ms);
+                next_hover = now + Duration::from_millis(if fading { 30 } else { 120 });
             }
-            let mut wait = next_tick.saturating_duration_since(Instant::now());
+
+            // ---- sleep until the next thing to do
+            let mut until = next_tick;
             if let Some(t) = REBUILD_AT.with(|r| r.get()) {
-                wait = wait.min(t.saturating_duration_since(Instant::now()));
+                until = until.min(t);
             }
-            MsgWaitForMultipleObjects(0, std::ptr::null(), 0, wait.as_millis() as u32, QS_ALLINPUT);
+            if motion {
+                until = until.min(next_hover);
+            }
+            let mut wait = until.saturating_duration_since(Instant::now());
+            if app.animating() {
+                wait = wait.min(Duration::from_millis(45));
+            }
+            if settings.as_ref().is_some_and(|w| w.animating()) {
+                wait = wait.min(Duration::from_millis(16));
+            }
+            if COMMAND.with(|c| c.get()) == 0 {
+                MsgWaitForMultipleObjects(0, std::ptr::null(), 0, wait.as_millis() as u32, QS_ALLINPUT);
+            }
             while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
                 if msg.message == WM_QUIT {
                     break 'outer;
@@ -741,6 +1011,9 @@ pub fn run(mut app: App) {
             }
         }
 
+        if let Some(w) = settings.as_ref() {
+            w.close();
+        }
         if !hook.is_null() {
             UnhookWinEvent(hook);
         }
@@ -775,4 +1048,30 @@ pub fn set_autostart(enable: bool) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+
+/// The command registered to run at sign-in, if any.
+fn autostart_command() -> Option<String> {
+    use windows_sys::Win32::System::Registry::*;
+    let (key, name) = (wide(RUN_KEY), wide("IdleFrame"));
+    let mut buf = [0u16; 1024];
+    let mut len = (buf.len() * 2) as u32;
+    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr() as *mut c_void, &mut len) };
+    (r == 0).then(|| String::from_utf16_lossy(&buf[..(len as usize / 2).saturating_sub(1)]))
+}
+
+pub fn autostart_enabled() -> bool {
+    autostart_command().is_some()
+}
+
+/// If the exe was moved or replaced since autostart was switched on, point the
+/// entry at this one.
+fn refresh_autostart() {
+    if let Some(cmd) = autostart_command() {
+        if !std::path::Path::new(cmd.trim_matches('"')).exists() {
+            let _ = set_autostart(true);
+        }
+    }
 }

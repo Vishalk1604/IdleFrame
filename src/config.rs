@@ -1,5 +1,6 @@
 use serde::Deserialize;
 use std::path::PathBuf;
+use toml::{Table, Value};
 
 #[derive(Deserialize, Clone, Debug)]
 #[serde(default)]
@@ -20,6 +21,16 @@ pub struct Config {
     pub cards_dir: String,
     /// Show card images in grayscale so they sit in the black theme.
     pub card_grayscale: bool,
+    /// Highlight colour: mono, ice, mint, amber or rose.
+    pub accent: String,
+    /// Smooth value animation, hover highlight and theme cross-fade.
+    pub motion: bool,
+    /// Skip the animation while running on battery.
+    pub battery_saver: bool,
+    /// Show temperatures in Fahrenheit.
+    pub fahrenheit: bool,
+    /// Where the widgets sit: auto (per theme), left or right.
+    pub position: String,
     pub layout: LayoutCfg,
     pub fonts: FontCfg,
     pub sensors: SensorCfg,
@@ -69,6 +80,11 @@ impl Default for Config {
             card: true,
             cards_dir: String::new(),
             card_grayscale: true,
+            accent: "mono".into(),
+            motion: true,
+            battery_saver: true,
+            fahrenheit: false,
+            position: "auto".into(),
             layout: LayoutCfg::default(),
             fonts: FontCfg::default(),
             sensors: SensorCfg::default(),
@@ -108,27 +124,72 @@ pub fn default_path() -> PathBuf {
     config_dir().join("config.toml")
 }
 
-pub fn load(path: Option<&str>) -> Config {
-    let p = path.map(PathBuf::from).unwrap_or_else(default_path);
-    match std::fs::read_to_string(&p) {
-        Ok(s) => match toml::from_str::<Config>(&s) {
-            Ok(c) => c,
-            Err(e) => {
-                crate::log(&format!("config error in {}: {e}; using defaults", p.display()));
-                Config::default()
+/// Choices made in the settings window or tray are stored here and override
+/// config.toml, so a hand-written config (and its comments) is never rewritten.
+pub fn settings_path() -> PathBuf {
+    config_dir().join("settings.toml")
+}
+
+fn read_table(p: &std::path::Path) -> Table {
+    let Ok(s) = std::fs::read_to_string(p) else { return Table::new() };
+    s.parse::<Table>().unwrap_or_else(|e| {
+        crate::log(&format!("config error in {}: {e}; ignoring it", p.display()));
+        Table::new()
+    })
+}
+
+fn merge(base: &mut Table, over: Table) {
+    for (k, v) in over {
+        match (base.get_mut(&k), v) {
+            (Some(Value::Table(b)), Value::Table(o)) => merge(b, o),
+            (_, v) => {
+                base.insert(k, v);
             }
-        },
-        Err(_) => Config::default(),
+        }
     }
 }
 
-/// The theme picked from the tray menu is remembered here.
-pub fn saved_theme() -> Option<String> {
-    std::fs::read_to_string(config_dir().join("theme")).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+pub fn load(path: Option<&str>) -> Config {
+    let p = path.map(PathBuf::from).unwrap_or_else(default_path);
+    let mut t = read_table(&p);
+    // 0.1 remembered the tray's theme pick in a file of its own
+    if let Ok(old) = std::fs::read_to_string(config_dir().join("theme")) {
+        if t.get("theme").and_then(|v| v.as_str()).unwrap_or("").is_empty() {
+            t.insert("theme".into(), Value::String(old.trim().to_string()));
+        }
+    }
+    merge(&mut t, read_table(&settings_path()));
+    Value::Table(t).try_into::<Config>().unwrap_or_else(|e| {
+        crate::log(&format!("config error: {e}; using defaults"));
+        Config::default()
+    })
 }
 
-pub fn save_theme(name: &str) {
-    let d = config_dir();
-    let _ = std::fs::create_dir_all(&d);
-    let _ = std::fs::write(d.join("theme"), name);
+/// Remember one setting. `key` may be dotted ("layout.scale").
+pub fn save_setting(key: &str, value: Value) {
+    let p = settings_path();
+    let mut t = read_table(&p);
+    match key.split_once('.') {
+        Some((a, b)) => {
+            let e = t.entry(a.to_string()).or_insert_with(|| Value::Table(Table::new()));
+            if let Value::Table(sub) = e {
+                sub.insert(b.to_string(), value);
+            }
+        }
+        None => {
+            t.insert(key.to_string(), value);
+        }
+    }
+    let _ = std::fs::create_dir_all(config_dir());
+    if let Err(e) = std::fs::write(&p, t.to_string()) {
+        crate::log(&format!("couldn't save settings: {e}"));
+    }
+}
+
+pub fn cards_dir(cfg: &Config) -> PathBuf {
+    if cfg.cards_dir.is_empty() {
+        config_dir().join("cards")
+    } else {
+        PathBuf::from(&cfg.cards_dir)
+    }
 }

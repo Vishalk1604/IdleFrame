@@ -8,7 +8,9 @@ mod layout;
 mod platform;
 mod render;
 mod sensors;
+mod sigil;
 mod theme;
+mod ui;
 
 use canvas::Rect;
 use chrono::{Datelike, Timelike};
@@ -45,6 +47,10 @@ pub struct App {
     pub hist: History,
     pub peaks: Peaks,
     pub snap: Snapshot,
+    /// What is on screen: `snap`, or on the way to it while animating.
+    view: Snapshot,
+    from: Snapshot,
+    anim_start: Option<std::time::Instant>,
     day: u32,
     rebuild: bool,
 }
@@ -55,10 +61,41 @@ fn hm() -> (u32, u32) {
 }
 
 fn pick_theme(cfg: &Config) -> Theme {
-    if !cfg.theme.is_empty() {
-        return theme::get(&cfg.theme);
+    let mut t = theme::get(&cfg.theme);
+    t.pal.accent = theme::accent_color(&cfg.accent);
+    t
+}
+
+const ANIM_SECS: f32 = 0.4;
+
+/// Whether easing between two samples would be noticeable; if not, the frames
+/// aren't worth drawing.
+fn visibly_different(a: &Snapshot, b: &Snapshot) -> bool {
+    let d = |x: Option<f32>, y: Option<f32>| (x.unwrap_or(0.0) - y.unwrap_or(0.0)).abs();
+    let gpu = |s: &Snapshot| s.gpu.as_ref().and_then(|g| g.usage);
+    d(a.cpu_usage, b.cpu_usage) >= 4.0 || d(gpu(a), gpu(b)) >= 4.0 || a.cpu_cores.iter().zip(&b.cpu_cores).any(|(x, y)| (x - y).abs() >= 25.0)
+}
+
+/// Blend the numbers of two samples; everything else comes from `to`.
+fn lerp(from: &Snapshot, to: &Snapshot, t: f32) -> Snapshot {
+    let f = |a: Option<f32>, b: Option<f32>| match (a, b) {
+        (Some(a), Some(b)) => Some(a + (b - a) * t),
+        _ => b,
+    };
+    let mut v = to.clone();
+    v.cpu_usage = f(from.cpu_usage, to.cpu_usage);
+    v.cpu_temp = f(from.cpu_temp, to.cpu_temp);
+    v.cpu_power = f(from.cpu_power, to.cpu_power);
+    v.cpu_freq_mhz = f(from.cpu_freq_mhz, to.cpu_freq_mhz);
+    for (c, a) in v.cpu_cores.iter_mut().zip(&from.cpu_cores) {
+        *c = a + (*c - a) * t;
     }
-    theme::get(&config::saved_theme().unwrap_or_else(|| "ridge".into()))
+    if let (Some(g), Some(a)) = (v.gpu.as_mut(), from.gpu.as_ref()) {
+        g.usage = f(a.usage, g.usage);
+        g.temp = f(a.temp, g.temp);
+        g.power = f(a.power, g.power);
+    }
+    v
 }
 
 impl App {
@@ -74,6 +111,9 @@ impl App {
             hist: History::new(),
             peaks: Peaks::new(hm()),
             snap: Snapshot::default(),
+            view: Snapshot::default(),
+            from: Snapshot::default(),
+            anim_start: None,
             day: chrono::Local::now().ordinal(),
             rebuild: false,
         })
@@ -88,16 +128,40 @@ impl App {
             }
         }
         self.theme = pick_theme(&cfg);
-        self.sensors = Sensors::new(&cfg.sensors);
+        if format!("{:?}", cfg.sensors) != format!("{:?}", self.cfg.sensors) {
+            self.sensors = Sensors::new(&cfg.sensors);
+        }
         self.cfg = cfg;
-        log("config reloaded");
     }
 
-    /// Switch theme and remember the choice.
-    pub fn set_theme(&mut self, name: &str) {
-        self.theme = theme::get(name);
-        config::save_theme(self.theme.name);
-        log(&format!("theme: {}", self.theme.name));
+    /// Change one setting from the tray or settings window, and remember it.
+    pub fn set(&mut self, key: &str, value: toml::Value) {
+        log(&format!("setting {key} = {value}"));
+        config::save_setting(key, value);
+        self.reload_config();
+    }
+
+    pub fn animating(&self) -> bool {
+        self.anim_start.is_some()
+    }
+
+    /// Advance the value animation.
+    pub fn animate(&mut self) {
+        let Some(start) = self.anim_start else { return };
+        let t = start.elapsed().as_secs_f32() / ANIM_SECS;
+        if t >= 1.0 {
+            self.view = self.snap.clone();
+            self.anim_start = None;
+        } else {
+            let eased = 1.0 - (1.0 - t).powi(3);
+            self.view = lerp(&self.from, &self.snap, eased);
+        }
+    }
+
+    /// Stop animating and show the latest sample.
+    pub fn settle(&mut self) {
+        self.view = self.snap.clone();
+        self.anim_start = None;
     }
 
     /// True once after midnight (the moon card and date art change daily).
@@ -107,7 +171,9 @@ impl App {
 
     /// Sample all sensors once and update history and peaks.
     pub fn tick(&mut self) {
+        self.from = self.view.clone();
         self.snap = self.sensors.sample();
+        self.settle();
         self.hist.push(&self.snap);
         self.peaks.update(&self.snap, hm());
         let d = chrono::Local::now().ordinal();
@@ -117,8 +183,16 @@ impl App {
         }
     }
 
+    /// Ease from the previous sample to the one just taken.
+    pub fn start_animation(&mut self) {
+        if !self.from.cpu_cores.is_empty() && visibly_different(&self.from, &self.snap) {
+            self.view = self.from.clone();
+            self.anim_start = Some(std::time::Instant::now());
+        }
+    }
+
     fn card_source(&self) -> CardSource {
-        let dir = if self.cfg.cards_dir.is_empty() { config::config_dir().join("cards") } else { std::path::PathBuf::from(&self.cfg.cards_dir) };
+        let dir = config::cards_dir(&self.cfg);
         let mut imgs: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
             .map(|d| {
                 d.flatten()
@@ -145,7 +219,12 @@ impl App {
         mons.iter()
             .enumerate()
             .map(|(i, m)| {
-                let anchor = if m.h > m.w { self.theme.anchor_portrait } else { self.theme.anchor };
+                let mut anchor = if m.h > m.w { self.theme.anchor_portrait } else { self.theme.anchor };
+                match self.cfg.position.as_str() {
+                    "left" => anchor = anchor.on_side(false),
+                    "right" => anchor = anchor.on_side(true),
+                    _ => {}
+                }
                 let l = layout::layout(m, &assign[i], &self.cfg.layout, anchor, i, mons.len());
                 let mut s = Screen::new(l);
                 s.draw_static(&mut self.fonts, &self.theme, &card, now);
@@ -155,8 +234,12 @@ impl App {
     }
 
     pub fn render(&mut self, screen: &mut Screen) -> Vec<Rect> {
-        let fr = Frame { snap: &self.snap, hist: &self.hist, peaks: &self.peaks, now: chrono::Local::now(), cfg: &self.cfg };
-        screen.draw_dynamic(&mut self.fonts, &self.theme, &fr)
+        self.render_some(screen, &|_| true)
+    }
+
+    pub fn render_some(&mut self, screen: &mut Screen, which: &dyn Fn(layout::Widget) -> bool) -> Vec<Rect> {
+        let fr = Frame { snap: &self.view, hist: &self.hist, peaks: &self.peaks, now: chrono::Local::now(), cfg: &self.cfg };
+        screen.draw_dynamic(&mut self.fonts, &self.theme, &fr, which)
     }
 }
 
@@ -200,7 +283,8 @@ USAGE: idleframe [options]
 
   (no options)            run as the live wallpaper
   --config <file>         use this config file instead of the default
-  --theme <name>          ridge, lunar, starfield or mono (remembered)
+  --theme <name>          ridge, lunar, starfield, mono, sigil, thorn, seraph or nova
+  --settings              open the settings window (Windows)
   --snapshot <dir>        render each monitor once to <dir>/idleframe-N.bmp and exit
   --monitors <spec>       with --snapshot/--export: fake monitors, e.g. 2560x1440,1080x1920
   --seconds <n>           with --snapshot: sample for n seconds first (default 3)
@@ -290,9 +374,11 @@ fn main() {
 
     if let Some(t) = arg_value(&args, "--theme") {
         if arg_value(&args, "--snapshot").is_some() || arg_value(&args, "--export").is_some() {
-            app.theme = theme::get(&t); // previews don't change the saved choice
+            // previews don't change the saved choice
+            app.cfg.theme = t;
+            app.theme = pick_theme(&app.cfg);
         } else {
-            app.set_theme(&t);
+            app.set("theme", toml::Value::String(theme::get(&t).name.to_string()));
         }
     }
     let fake = arg_value(&args, "--monitors").map(|s| parse_monitors(&s));
@@ -312,6 +398,17 @@ fn main() {
             .unwrap_or_else(|| parse_monitors("1920x1080"));
         for f in render_to_dir(&mut app, &mons, std::path::Path::new(&dir)) {
             println!("{}", f.display());
+        }
+        if args.iter().any(|a| a == "--settings") {
+            // a picture of the settings window, at 150 %
+            let s = 1.5;
+            let mut cv = canvas::Canvas::new((ui::WIDTH as f32 * s) as i32, (ui::HEIGHT as f32 * s) as i32);
+            ui::State::new().draw(&mut cv, &mut app.fonts, &app.cfg, false, None, s);
+            let p = std::path::Path::new(&dir).join("settings.bmp");
+            if let Err(e) = cv.save_bmp(&p) {
+                log(&format!("writing {}: {e}", p.display()));
+            }
+            println!("{}", p.display());
         }
         return;
     }
@@ -351,7 +448,7 @@ fn main() {
     }
 
     #[cfg(windows)]
-    platform::windows::run(app);
+    platform::windows::run(app, args.iter().any(|a| a == "--settings"));
     #[cfg(target_os = "linux")]
     if let Err(e) = platform::x11::run(app) {
         log(&format!("X11 backend failed: {e}. On Wayland without XWayland desktop windows, use --export (see README)."));

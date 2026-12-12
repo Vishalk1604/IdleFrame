@@ -1,0 +1,60 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --release --locked
+      - run: cargo build --release --locked
+      - run: copy target\release\idleframe.exe IdleFrame.exe
+        shell: cmd
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: IdleFrame.exe
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y fonts-dejavu-core xvfb
+      - run: cargo test --release --locked
+      - run: cargo build --release --locked
+      - name: Render a snapshot and run against a virtual X server
+        run: |
+          ./target/release/idleframe --snapshot /tmp/shot --monitors 1920x1080,1080x1920 --theme sigil
+          test -s /tmp/shot/idleframe-2.bmp
+          # exit status 124 = still running when the timeout stopped it
+          xvfb-run -a sh -c 'timeout 8 ./target/release/idleframe; test $? -eq 124'
+      - run: tar -C target/release -czf idleframe-linux-x86_64.tar.gz idleframe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: idleframe-linux-x86_64.tar.gz
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: cd dist && sha256sum * > SHA256SUMS.txt
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --title "IdleFrame $GITHUB_REF_NAME" --notes-file docs/release-notes.md --verify-tag
+        env:
+          GH_TOKEN: ${{ github.token }}

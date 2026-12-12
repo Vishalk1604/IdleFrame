@@ -1,4 +1,6 @@
 #[cfg(windows)]
 pub mod windows;
+#[cfg(windows)]
+mod win_settings;
 #[cfg(target_os = "linux")]
 pub mod x11;

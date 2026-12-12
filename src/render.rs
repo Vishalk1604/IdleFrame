@@ -3,7 +3,7 @@
 //! of the scene, redrawn, and sent to the screen.
 
 use crate::art;
-use crate::canvas::{Canvas, Rect};
+use crate::canvas::{mix, Canvas, Rect};
 use crate::config::Config;
 use crate::font::{Face, Fonts};
 use crate::layout::{MonitorLayout, Widget};
@@ -29,6 +29,8 @@ pub struct Screen {
     pub canvas: Canvas,
     pub layout: MonitorLayout,
     saved: Vec<(Rect, Vec<u32>)>,
+    /// Tile under the mouse and how far its highlight has faded in (0..1).
+    pub hover: Option<(Widget, f32)>,
 }
 
 const DASH: &str = "—";
@@ -73,6 +75,23 @@ fn fmt_uptime(s: u64) -> String {
     }
 }
 
+/// A temperature in the unit the user picked (colours stay based on Celsius).
+fn temp(cfg: &Config, c: f32) -> f32 {
+    if cfg.fahrenheit {
+        c * 9.0 / 5.0 + 32.0
+    } else {
+        c
+    }
+}
+
+fn temp_unit(cfg: &Config) -> &'static str {
+    if cfg.fahrenheit {
+        "°F"
+    } else {
+        "°C"
+    }
+}
+
 fn temp_color(p: &Palette, t: Option<f32>) -> u32 {
     match t {
         Some(v) if v >= 90.0 => p.hot,
@@ -109,29 +128,70 @@ impl<'a, 'b> P<'a, 'b> {
         self.f.draw(self.cv, Face::Display, px, x, y, t, col, 0.0)
     }
 
-    /// Tile background, a brighter left edge and a corner tick.
-    fn tile(&mut self, r: Rect, shade: u32, alpha: u32) {
-        self.cv.fill_alpha(r, shade, alpha);
-        self.cv.vline(r.x, r.y, r.bottom() - 1, self.c.faint);
-        let t = self.pi(7.0);
-        self.cv.hline(r.x, r.x + t, r.y, self.c.dim);
-        self.cv.hline(r.right() - t, r.right() - 1, r.bottom() - 1, self.c.faint);
+    /// A square card with a soft gradient, a hairline edge and bright corner
+    /// ticks. `hover` (0..1) lifts it under the mouse.
+    fn tile(&mut self, r: Rect, shade: u32, alpha: u32, hover: f32) {
+        let top = mix(shade, 0xffffff, (7.0 + 10.0 * hover) as u32);
+        self.cv.grad_fill(r, top, shade, alpha);
+        self.cv.frame(r, 1, 0xffffff, 34, 12);
+        let t = self.pi(10.0);
+        let w = self.px(1.4).round().max(1.0) as i32;
+        let col = mix(self.c.dim, self.c.accent, (255.0 * hover) as u32);
+        self.cv.fill(Rect::new(r.x, r.y, t, w), col);
+        self.cv.fill(Rect::new(r.x, r.y, w, t), col);
+        self.cv.fill(Rect::new(r.right() - t, r.bottom() - w, t, w), col);
+        self.cv.fill(Rect::new(r.right() - w, r.bottom() - t, w, t), col);
+        if hover > 0.0 {
+            self.cv.frame(r, w, self.c.accent, (170.0 * hover) as u32, (60.0 * hover) as u32);
+        }
     }
 
-    fn header(&mut self, r: Rect, code: &str, title: &str, right: &str) -> f32 {
-        let y = r.y as f32 + self.px(22.0);
+    fn header(&mut self, r: Rect, title: &str, right: &str) {
+        let y = r.y as f32 + self.px(24.0);
         let x = r.x as f32 + self.px(16.0);
-        let w = self.mono(x, y, 9.5, code, self.c.faint);
-        self.mono(x + w + self.px(10.0), y, 9.5, title, self.c.label);
+        let dot = self.pi(6.0);
+        let (mx, my, h) = (x + dot as f32 / 2.0, y - self.px(4.0), dot as f32 / 2.0 + self.px(1.0));
+        self.cv.fill_poly(&[(mx, my - h), (mx + h, my), (mx, my + h), (mx - h, my)], self.c.accent, 255);
+        self.mono(x + self.px(13.0), y, 10.0, title, self.c.dim);
         if !right.is_empty() {
             let mut s = right.to_string();
-            let max = r.w as f32 * 0.55;
-            while s.len() > 3 && self.f.measure(Face::Mono, self.px(9.5), &s, self.px(1.3)) > max {
+            let max = r.w as f32 * 0.62;
+            while s.len() > 3 && self.f.measure(Face::Mono, self.px(9.0), &s, self.px(1.26)) > max {
                 s.pop();
             }
-            self.mono_r(r.right() as f32 - self.px(16.0), y, 9.5, &s, self.c.faint);
+            self.mono_r(r.right() as f32 - self.px(16.0), y, 9.0, &s, self.c.label);
         }
-        y
+    }
+
+    /// Diamond gauge: the edge fills clockwise from the top with the load.
+    fn dial(&mut self, r: Rect, value: Option<f32>, note: &str, col: u32) {
+        let (cx, cy) = (r.x as f32 + self.px(64.0), r.y as f32 + self.px(89.0));
+        let frac = (value.unwrap_or(0.0) / 100.0).clamp(0.0, 1.0);
+        let (rad, th) = (self.px(48.0), self.px(8.0));
+        let corner = |k: usize, r: f32| {
+            let (dx, dy) = [(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)][k % 4];
+            (cx + dx * r, cy + dy * r)
+        };
+        let lerp = |a: (f32, f32), b: (f32, f32), t: f32| (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+        for k in 0..4 {
+            let (o0, o1, i0, i1) = (corner(k, rad), corner(k + 1, rad), corner(k, rad - th), corner(k + 1, rad - th));
+            self.cv.fill_poly(&[o0, o1, i1, i0], self.c.line, 255);
+            let t = (frac * 4.0 - k as f32).clamp(0.0, 1.0);
+            if t > 0.0 {
+                self.cv.fill_poly(&[o0, lerp(o0, o1, t), lerp(i0, i1, t), i0], col, 255);
+            }
+        }
+        // needle ticks off the four points
+        for k in 0..4 {
+            let (a, b) = (corner(k, rad + self.px(2.0)), corner(k, rad + self.px(9.0)));
+            self.cv.line_aa(a.0, a.1, b.0, b.1, self.c.faint);
+        }
+        let v = opt(value, 0);
+        let px = self.px(31.0);
+        self.f.draw_center(self.cv, Face::Display, px, cx, cy + self.px(10.0), &v, self.c.text, 0.0);
+        let px = self.px(8.5);
+        let tr = self.px(1.2);
+        self.f.draw_center(self.cv, Face::Mono, px, cx, r.bottom() as f32 - self.px(5.0), note, self.c.label, tr);
     }
 
     fn bar(&mut self, x: i32, y: i32, w: i32, h: i32, frac: f32, col: u32) {
@@ -167,7 +227,10 @@ impl<'a, 'b> P<'a, 'b> {
                 let j = (i + 1).min(vals.len() - 1);
                 let v = vals[i] + (vals[j] - vals[i]) * (t - i as f32).clamp(0.0, 1.0);
                 let y = ys(v).round() as i32;
-                self.cv.fill_alpha(Rect::new(px, y, 1, g.bottom() - 1 - y), col, 22);
+                for yy in y..g.bottom() - 1 {
+                    let a = 64 - 58 * (yy - g.y) / g.h.max(1);
+                    self.cv.blend(px, yy, col, a.max(0) as u32);
+                }
             }
         }
         for i in 1..vals.len() {
@@ -178,7 +241,7 @@ impl<'a, 'b> P<'a, 'b> {
 
 impl Screen {
     pub fn new(layout: MonitorLayout) -> Screen {
-        Screen { canvas: Canvas::new(layout.w, layout.h), layout, saved: vec![] }
+        Screen { canvas: Canvas::new(layout.w, layout.h), layout, saved: vec![], hover: None }
     }
 
     pub fn draw_static(&mut self, f: &mut Fonts, t: &Theme, card: &CardSource, now: DateTime<Local>) {
@@ -238,6 +301,21 @@ impl Screen {
         let fy = l.work.bottom() as f32 - 14.0 * u;
         f.draw_right(cv, Face::Mono, 8.5 * u, l.work.right() as f32 - 18.0 * u, fy, &foot, pal.faint, 1.6 * u);
 
+        // cybersigilism themes: needle tips breaking out of two corners of
+        // each tile (outside its rectangle, so they are part of the scene)
+        if t.sigil() {
+            for (w, r) in &l.widgets {
+                if *w == Widget::Clock {
+                    continue;
+                }
+                let (len, n) = (30.0 * u, 3.6 * u);
+                let (x0, y0, x1, y1) = (r.x as f32, r.y as f32, r.right() as f32, r.bottom() as f32);
+                cv.fill_poly(&[(x1 - n, y0), (x1 + len * 0.6, y0 - len * 0.6), (x1, y0 + n)], pal.dim, 255);
+                cv.fill_poly(&[(x0 + n, y1), (x0 - len * 0.6, y1 + len * 0.6), (x0, y1 - n)], pal.dim, 255);
+                cv.fill_poly(&[(x1 + 2.0 * u, y0 + n), (x1 + len * 0.35, y0 - len * 0.05), (x1 + 2.0 * u, y0 + n * 2.6)], pal.faint, 255);
+                cv.fill_poly(&[(x0 - 2.0 * u, y1 - n), (x0 - len * 0.35, y1 + len * 0.05), (x0 - 2.0 * u, y1 - n * 2.6)], pal.faint, 255);
+            }
+        }
         // the art card is static
         if let Some((_, r)) = l.widgets.iter().find(|w| w.0 == Widget::Card) {
             draw_card(cv, f, pal, *r, u, card, now, l.index as u32);
@@ -247,13 +325,21 @@ impl Screen {
         self.saved = l.widgets.iter().filter(|w| w.0 != Widget::Card).map(|w| (w.1, self.canvas.copy_rect(w.1))).collect();
     }
 
-    pub fn draw_dynamic(&mut self, f: &mut Fonts, t: &Theme, fr: &Frame) -> Vec<Rect> {
+    /// Redraw the live widgets that `which` selects; returns what changed.
+    pub fn draw_dynamic(&mut self, f: &mut Fonts, t: &Theme, fr: &Frame, which: &dyn Fn(Widget) -> bool) -> Vec<Rect> {
         let mut dirty = Vec::new();
         let u = self.layout.u;
         let widgets = self.layout.widgets.clone();
         let mut shade_i = 0;
         for (w, r) in widgets {
             if w == Widget::Card {
+                continue;
+            }
+            let shade = t.pal.tiles[shade_i % 4];
+            if w != Widget::Clock {
+                shade_i += 1;
+            }
+            if !which(w) {
                 continue;
             }
             if let Some((sr, px)) = self.saved.iter().find(|s| s.0 == r) {
@@ -267,9 +353,8 @@ impl Screen {
             self.canvas.set_clip(r);
             let mut p = P { cv: &mut self.canvas, f, c: &t.pal, u, fr };
             if w != Widget::Clock {
-                let shade = t.pal.tiles[shade_i % 4];
-                shade_i += 1;
-                p.tile(r, shade, t.pal.tile_alpha);
+                let hover = self.hover.filter(|h| h.0 == w).map_or(0.0, |h| h.1);
+                p.tile(r, shade, t.pal.tile_alpha, hover);
             }
             match w {
                 Widget::Clock => clock(&mut p, r),
@@ -290,9 +375,8 @@ impl Screen {
 // ------------------------------------------------------------------ card
 
 fn draw_card(cv: &mut Canvas, f: &mut Fonts, pal: &Palette, r: Rect, u: f32, src: &CardSource, now: DateTime<Local>, seed: u32) {
-    cv.fill(r, pal.tiles[2]);
-    cv.vline(r.x, r.y, r.bottom() - 1, pal.faint);
-    cv.hline(r.x, r.x + (7.0 * u) as i32, r.y, pal.dim);
+    cv.grad_fill(r, mix(pal.tiles[2], 0xffffff, 7), pal.tiles[2], 240);
+    cv.frame(r, 1, 0xffffff, 34, 12);
     let pad = (12.0 * u) as i32;
     let side = r.w - 2 * pad;
     let a = Rect::new(r.x + pad, r.y + pad, side, side);
@@ -314,6 +398,13 @@ fn draw_card(cv: &mut Canvas, f: &mut Fonts, pal: &Palette, r: Rect, u: f32, src
             art::planet(cv, cx, cy, side as f32 * 0.2, 6);
             cv.reset_clip();
             ("RINGED GIANT".to_string(), "SIXTH FROM THE SUN".to_string(), "9.5 AU · 29.4 YR ORBIT".to_string())
+        }
+        CardSource::Art(CardArt::Sigil) => {
+            let day = now.ordinal();
+            cv.set_clip(a);
+            crate::sigil::crest(cv, cx, cy, side as f32 * 0.38, (day as u64) << 8 | seed as u64, 165.0);
+            cv.reset_clip();
+            (format!("SIGIL {day:03}"), "A NEW MARK EVERY DAY".to_string(), now.format("%d.%m.%Y").to_string())
         }
         CardSource::Image(p) => {
             match art::load_card_image(p, side as u32, side as u32, true) {
@@ -376,7 +467,7 @@ fn clock(p: &mut P, r: Rect) {
         let tx = r.x + rw * i / 60;
         let tall = i % 15 == 0;
         let hh = if tall { p.pi(6.0) } else { p.pi(3.0) };
-        let col = if i <= s { p.c.dim } else { p.c.line };
+        let col = if i == s { p.c.accent } else if i < s { p.c.dim } else { p.c.line };
         p.cv.vline(tx, ry, ry + hh, col);
     }
     let date = now.format("%A  %d %B %Y").to_string().to_uppercase();
@@ -393,14 +484,14 @@ fn clock(p: &mut P, r: Rect) {
     p.mono(r.x as f32, base + p.px(66.0), 9.5, &info, p.c.label);
 }
 
-/// Three small stats: label above, value on the baseline.
+/// Three small stats beside the dial: label above, value below.
 fn minis(p: &mut P, r: Rect, items: &[(&str, String, &str, u32)]) {
-    let lab_y = r.y as f32 + p.px(50.0);
-    let val_y = r.y as f32 + p.px(76.0);
+    let lab_y = r.y as f32 + p.px(56.0);
+    let val_y = r.y as f32 + p.px(84.0);
     for (i, (l, v, unit, col)) in items.iter().enumerate() {
-        let x = r.x as f32 + p.px(150.0 + i as f32 * 96.0);
+        let x = r.x as f32 + p.px(132.0 + i as f32 * 102.0);
         p.mono(x, lab_y, 8.5, l, p.c.label);
-        let w = p.disp(x, val_y, 19.0, v, *col);
+        let w = p.disp(x, val_y, 23.0, v, *col);
         if *v != DASH && !unit.is_empty() {
             p.mono(x + w + p.px(3.0), val_y, 8.5, unit, p.c.label);
         }
@@ -409,17 +500,16 @@ fn minis(p: &mut P, r: Rect, items: &[(&str, String, &str, u32)]) {
 
 fn cpu(p: &mut P, r: Rect) {
     let s = p.fr.snap;
+    let cfg = p.fr.cfg;
     let src = if s.cpu_sensor_source.is_empty() { String::new() } else { format!(" · {}", s.cpu_sensor_source) };
-    p.header(r, "01", "CPU", &format!("{}{}", short_cpu(&s.cpu_name), src));
-    let x = r.x as f32 + p.px(16.0);
-    let w = p.disp(x, r.y as f32 + p.px(78.0), 46.0, &opt(s.cpu_usage, 0), p.c.text);
-    p.mono(x + w + p.px(4.0), r.y as f32 + p.px(78.0), 10.0, "%", p.c.label);
+    p.header(r, "CPU", &format!("{}{}", short_cpu(&s.cpu_name), src));
+    p.dial(r, s.cpu_usage, "LOAD %", p.c.accent);
     let ghz = s.cpu_freq_mhz.map(|m| m / 1000.0);
     minis(
         p,
         r,
         &[
-            ("TEMP", opt(s.cpu_temp, 0), "°C", temp_color(p.c, s.cpu_temp)),
+            ("TEMP", opt(s.cpu_temp.map(|t| temp(cfg, t)), 0), temp_unit(cfg), temp_color(p.c, s.cpu_temp)),
             ("POWER", opt(s.cpu_power, 1), "W", p.c.text),
             ("CLOCK", opt(ghz, 2), "GHZ", p.c.text),
         ],
@@ -427,38 +517,37 @@ fn cpu(p: &mut P, r: Rect) {
     // per-thread load
     let n = s.cpu_cores.len() as i32;
     if n > 0 {
-        let y0 = r.y + p.pi(96.0);
-        let hh = r.bottom() - p.pi(14.0) - y0;
-        let x0 = r.x + p.pi(16.0);
-        let ww = r.w - p.pi(32.0);
+        let y0 = r.y + p.pi(100.0);
+        let hh = p.pi(42.0);
+        let x0 = r.x + p.pi(132.0);
+        let ww = r.w - p.pi(148.0);
         let gap = p.pi(2.0);
         let bw = ((ww - gap * (n - 1)) as f32 / n as f32).max(1.0);
         for (i, v) in s.cpu_cores.iter().enumerate() {
             let bx = (x0 as f32 + i as f32 * (bw + gap as f32)).round() as i32;
-            p.cv.fill(Rect::new(bx, y0, bw.round() as i32, hh), p.c.line);
-            let fh = (hh as f32 * v / 100.0).round() as i32;
-            p.cv.fill(Rect::new(bx, y0 + hh - fh, bw.round() as i32, fh), if *v > 85.0 { p.c.text } else { p.c.dim });
+            p.cv.fill_alpha(Rect::new(bx, y0, bw.round() as i32, hh), p.c.line, 200);
+            let fh = (hh as f32 * v / 100.0).round().max(2.0) as i32;
+            let col = if *v > 85.0 { p.c.text } else { p.c.accent };
+            p.cv.grad_fill(Rect::new(bx, y0 + hh - fh, bw.round() as i32, fh), col, mix(col, p.c.line, 110), 255);
         }
     }
 }
 
 fn gpu(p: &mut P, r: Rect) {
     let s = p.fr.snap;
+    let cfg = p.fr.cfg;
     let Some(g) = &s.gpu else {
-        p.header(r, "02", "GPU", "NOT DETECTED");
-        p.mono(r.x as f32 + p.px(16.0), r.y as f32 + p.px(60.0), 10.0, "NO NVIDIA GPU / NVML", p.c.label);
+        p.header(r, "GPU", "NOT DETECTED");
+        p.mono(r.x as f32 + p.px(16.0), r.y as f32 + p.px(70.0), 10.0, "NO NVIDIA GPU / NVML", p.c.label);
         return;
     };
-    p.header(r, "02", "GPU", &short_gpu(&g.name));
-    let x = r.x as f32 + p.px(16.0);
-    let col = if g.awake { p.c.text } else { p.c.label };
-    let w = p.disp(x, r.y as f32 + p.px(78.0), 46.0, &opt(g.usage, 0), col);
-    p.mono(x + w + p.px(4.0), r.y as f32 + p.px(78.0), 10.0, if g.awake { "%" } else { "% · ASLEEP" }, p.c.label);
+    p.header(r, "GPU", &short_gpu(&g.name));
+    p.dial(r, g.usage, if g.awake { "LOAD %" } else { "ASLEEP" }, p.c.accent);
     minis(
         p,
         r,
         &[
-            ("TEMP", opt(g.temp, 0), "°C", temp_color(p.c, g.temp)),
+            ("TEMP", opt(g.temp.map(|t| temp(cfg, t)), 0), temp_unit(cfg), temp_color(p.c, g.temp)),
             ("POWER", opt(g.power, 1), "W", p.c.text),
             ("CORE", g.clock_core.map(|v| v.to_string()).unwrap_or(DASH.into()), "MHZ", p.c.text),
         ],
@@ -467,14 +556,15 @@ fn gpu(p: &mut P, r: Rect) {
         (Some(u), Some(t)) if t > 0 => u as f32 / t as f32,
         _ => 0.0,
     };
-    let y0 = r.y + p.pi(96.0);
-    let cells = Rect::new(r.x + p.pi(16.0), y0, r.w - p.pi(32.0), p.pi(5.0));
-    p.cells(cells, 32, frac, p.c.dim);
+    let x = r.x as f32 + p.px(132.0);
     let vr = match (g.vram_used, g.vram_total) {
         (Some(u), Some(t)) => format!("VRAM {} / {} GB", fmt_gb(u), fmt_gb(t)),
         _ => "VRAM —".into(),
     };
-    let mut extra = vec![vr];
+    p.mono(x, r.y as f32 + p.px(112.0), 8.5, &vr, p.c.label);
+    let cells = Rect::new(x as i32, r.y + p.pi(120.0), r.w - p.pi(148.0), p.pi(6.0));
+    p.cells(cells, 28, frac, p.c.accent);
+    let mut extra = Vec::new();
     if let Some(m) = g.clock_mem {
         extra.push(format!("MEM {m}"));
     }
@@ -482,24 +572,24 @@ fn gpu(p: &mut P, r: Rect) {
         extra.push(format!("P{ps}"));
     }
     if let Some(l) = g.power_limit {
-        extra.push(format!("LIM {:.0}W", l));
+        extra.push(format!("LIMIT {:.0}W", l));
     }
-    p.mono(r.x as f32 + p.px(16.0), r.bottom() as f32 - p.px(12.0), 8.5, &extra.join("  ·  "), p.c.label);
+    p.mono(x, r.y as f32 + p.px(143.0), 8.5, &extra.join("  ·  "), p.c.label);
 }
 
 fn system(p: &mut P, r: Rect) {
     let s = p.fr.snap;
-    p.header(r, "03", "SYSTEM", &format!("UP {}", fmt_uptime(s.uptime_secs)));
+    p.header(r, "SYSTEM", &format!("UP {}", fmt_uptime(s.uptime_secs)));
     let x = r.x as f32 + p.px(16.0);
     let vx = x + p.px(54.0);
     let col2 = x + p.px(210.0);
-    let rows = [r.y as f32 + p.px(50.0), r.y as f32 + p.px(72.0), r.y as f32 + p.px(94.0)];
+    let rows = [r.y as f32 + p.px(54.0), r.y as f32 + p.px(78.0), r.y as f32 + p.px(102.0)];
     let pct = if s.mem_total > 0 { s.mem_used as f32 / s.mem_total as f32 } else { 0.0 };
     p.mono(x, rows[0], 9.0, "MEM", p.c.label);
     p.mono(vx, rows[0], 11.5, &format!("{} / {} GB", fmt_gb(s.mem_used), fmt_gb(s.mem_total)), p.c.text);
     let bx = col2 as i32;
     let bw = (r.right() as f32 - p.px(56.0)) as i32 - bx;
-    p.bar(bx, (rows[0] - p.px(5.0)) as i32, bw, p.pi(3.0), pct, p.c.dim);
+    p.bar(bx, (rows[0] - p.px(6.0)) as i32, bw, p.pi(5.0), pct, p.c.accent);
     p.mono_r(r.right() as f32 - p.px(16.0), rows[0], 11.0, &format!("{:.0}%", pct * 100.0), if pct > 0.9 { p.c.warm } else { p.c.text });
     let rate = |v: Option<f64>| v.map(|b| {
         let (a, u) = fmt_rate(b);
@@ -516,7 +606,7 @@ fn system(p: &mut P, r: Rect) {
 fn activity(p: &mut P, r: Rect) {
     let s = p.fr.snap;
     let h = p.fr.hist;
-    p.header(r, "04", "LOAD · 3 MIN", "CPU ━  GPU ┄");
+    p.header(r, "LOAD · 3 MIN", "CPU + GPU (GRAY)");
     let g = Rect::new(r.x + p.pi(16.0), r.y + p.pi(34.0), r.w - p.pi(32.0), p.pi(58.0));
     for q in 1..4 {
         let y = g.y + g.h * q / 4;
@@ -539,7 +629,7 @@ fn activity(p: &mut P, r: Rect) {
 
 fn peaks(p: &mut P, r: Rect) {
     let pk = p.fr.peaks;
-    p.header(r, "05", "PEAKS", &format!("SINCE {:02}:{:02}", pk.since.0, pk.since.1));
+    p.header(r, "PEAKS", &format!("SINCE {:02}:{:02}", pk.since.0, pk.since.1));
     let items: [(PeakKind, &str, &str); 8] = [
         (PeakKind::CpuLoad, "CPU", "%"),
         (PeakKind::GpuLoad, "GPU", "%"),
@@ -566,6 +656,7 @@ fn peaks(p: &mut P, r: Rect) {
                     format!("{a} {b}")
                 }
                 PeakKind::CpuPower | PeakKind::GpuPower => format!("{:.1}{unit}", pv.value),
+                PeakKind::CpuTemp | PeakKind::GpuTemp => format!("{:.0}{}", temp(p.fr.cfg, pv.value), temp_unit(p.fr.cfg)),
                 _ => format!("{:.0}{unit}", pv.value),
             }
         };

@@ -39,9 +39,9 @@ impl Widget {
     fn size(self) -> (f32, f32) {
         match self {
             Widget::Clock => (560.0, 196.0),
-            Widget::Cpu => (440.0, 132.0),
-            Widget::Gpu => (440.0, 132.0),
-            Widget::System => (440.0, 112.0),
+            Widget::Cpu => (440.0, 160.0),
+            Widget::Gpu => (440.0, 160.0),
+            Widget::System => (440.0, 118.0),
             Widget::Activity => (440.0, 150.0),
             Widget::Peaks => (440.0, 150.0),
             Widget::Card => (300.0, 410.0),
@@ -61,6 +61,21 @@ pub enum Anchor {
     BottomLeft,
     TopRight,
     Right,
+    BottomRight,
+}
+
+impl Anchor {
+    /// The same height on the left or the right side of the screen.
+    pub fn on_side(self, right: bool) -> Anchor {
+        match (self, right) {
+            (Anchor::TopLeft | Anchor::TopRight, false) => Anchor::TopLeft,
+            (Anchor::TopLeft | Anchor::TopRight, true) => Anchor::TopRight,
+            (Anchor::Left | Anchor::Right, false) => Anchor::Left,
+            (Anchor::Left | Anchor::Right, true) => Anchor::Right,
+            (Anchor::BottomLeft | Anchor::BottomRight, false) => Anchor::BottomLeft,
+            (Anchor::BottomLeft | Anchor::BottomRight, true) => Anchor::BottomRight,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -138,6 +153,12 @@ pub fn layout(mon: &Monitor, widgets: &[Widget], cfg: &LayoutCfg, anchor: Anchor
     let stack: Vec<Widget> = widgets.iter().copied().filter(|w| *w != Widget::Card).collect();
     let card = widgets.contains(&Widget::Card);
 
+    // Rather than wrap into a second column over the art, shrink a little.
+    let need: f32 = stack.iter().map(|w| w.size().1 * u).sum::<f32>() + 16.0 * u * stack.len().saturating_sub(1) as f32;
+    if need > avail.h as f32 && avail.h as f32 / need >= 0.78 {
+        u *= avail.h as f32 / need * 0.995;
+    }
+
     for _ in 0..6 {
         let gap = 16.0 * u;
         // split the stack into columns that fit the available height
@@ -173,19 +194,29 @@ pub fn layout(mon: &Monitor, widgets: &[Widget], cfg: &LayoutCfg, anchor: Anchor
             u *= ((avail.w as f32 / total_w).min(avail.h as f32 / total_h) * 0.98).min(0.95);
             continue;
         }
-        let right = matches!(anchor, Anchor::Right | Anchor::TopRight);
+        let right = matches!(anchor, Anchor::Right | Anchor::TopRight | Anchor::BottomRight);
         let ox = if right { avail.right() as f32 - total_w } else { avail.x as f32 };
         let oy = match anchor {
             Anchor::TopLeft | Anchor::TopRight => avail.y as f32,
             Anchor::Left | Anchor::Right => avail.y as f32 + (avail.h as f32 - total_h) / 2.0,
-            Anchor::BottomLeft => avail.bottom() as f32 - total_h,
+            Anchor::BottomLeft | Anchor::BottomRight => avail.bottom() as f32 - total_h,
         };
+        let out_portrait = out.portrait;
         let mut place = |w: Widget, x: f32, y: f32, ww: f32, hh: f32| {
             out.widgets.push((w, Rect::new(x.round() as i32, y.round() as i32, ww.round() as i32, hh.round() as i32)));
         };
         let (mut sx, sy) = (ox, oy);
         if card {
-            if side {
+            // With room to spare the card takes the opposite bottom corner,
+            // leaving the middle of the screen to the art.
+            let lone = !stack.is_empty() && !out_portrait && avail.w as f32 > total_w + cw * 1.5;
+            if lone {
+                let card_x = if right { avail.x as f32 } else { avail.right() as f32 - cw };
+                if right {
+                    sx = ox + cw + gap * 2.0;
+                }
+                place(Widget::Card, card_x, avail.bottom() as f32 - ch, cw, ch);
+            } else if side {
                 // card on the outer side when anchored right, inner side otherwise
                 let card_x = if right { ox } else { ox + stack_w + if stack.is_empty() { 0.0 } else { gap * 2.0 } };
                 if right {
@@ -233,12 +264,17 @@ mod tests {
     #[test]
     fn widgets_fit_inside_screen() {
         for (w, h) in [(1920, 1080), (1080, 1920), (2560, 1440), (3440, 1440), (1280, 800), (800, 1280)] {
-            for anchor in [Anchor::TopLeft, Anchor::Left, Anchor::BottomLeft, Anchor::Right] {
+            for anchor in [Anchor::TopLeft, Anchor::Left, Anchor::BottomLeft, Anchor::Right, Anchor::BottomRight] {
                 let m = mon(w, h, true);
                 let l = layout(&m, &ALL_WIDGETS, &LayoutCfg::default(), anchor, 0, 1);
                 assert_eq!(l.widgets.len(), ALL_WIDGETS.len());
                 for (_, r) in &l.widgets {
                     assert!(r.x >= 0 && r.y >= 0 && r.right() <= w && r.bottom() <= h, "{w}x{h} {anchor:?}: {r:?}");
+                }
+                for (i, (a, r)) in l.widgets.iter().enumerate() {
+                    for (b, o) in &l.widgets[i + 1..] {
+                        assert!(r.intersect(o).is_empty(), "{w}x{h} {anchor:?}: {a:?} overlaps {b:?}");
+                    }
                 }
             }
         }

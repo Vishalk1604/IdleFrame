@@ -206,6 +206,87 @@ impl Canvas {
         }
     }
 
+    /// Rectangle with a vertical gradient from `top` to `bottom`.
+    pub fn grad_fill(&mut self, r: Rect, top: u32, bottom: u32, a: u32) {
+        let c = r.intersect(&self.clip);
+        for y in c.y..c.bottom() {
+            let col = mix(top, bottom, ((y - r.y) * 255 / r.h.max(1)) as u32);
+            let s = (y * self.w + c.x) as usize;
+            for p in &mut self.px[s..s + c.w.max(0) as usize] {
+                *p = mix(*p, col, a);
+            }
+        }
+    }
+
+    /// Square-cornered outline of the given width, fading from top to bottom.
+    pub fn frame(&mut self, r: Rect, width: i32, col: u32, a_top: u32, a_bottom: u32) {
+        let w = width.max(1);
+        self.fill_alpha(Rect::new(r.x, r.y, r.w, w), col, a_top);
+        self.fill_alpha(Rect::new(r.x, r.bottom() - w, r.w, w), col, a_bottom);
+        for y in r.y + w..r.bottom() - w {
+            let a = a_top as i32 + (a_bottom as i32 - a_top as i32) * (y - r.y) / r.h.max(1);
+            self.fill_alpha(Rect::new(r.x, y, w, 1), col, a as u32);
+            self.fill_alpha(Rect::new(r.right() - w, y, w, 1), col, a as u32);
+        }
+    }
+
+    /// Anti-aliased polygon fill (non-zero winding), for sharp shapes.
+    pub fn fill_poly(&mut self, pts: &[(f32, f32)], c: u32, a: u32) {
+        if pts.len() < 3 {
+            return;
+        }
+        let (mut x0, mut x1, mut y0, mut y1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+        for p in pts {
+            x0 = x0.min(p.0);
+            x1 = x1.max(p.0);
+            y0 = y0.min(p.1);
+            y1 = y1.max(p.1);
+        }
+        let b = Rect::new(x0.floor() as i32, y0.floor() as i32, (x1.ceil() - x0.floor()) as i32 + 1, (y1.ceil() - y0.floor()) as i32 + 1).intersect(&self.clip);
+        if b.is_empty() {
+            return;
+        }
+        const SUB: usize = 4;
+        let mut cov = vec![0.0f32; b.w as usize];
+        let mut xs: Vec<(f32, i32)> = Vec::new();
+        for y in b.y..b.bottom() {
+            cov.iter_mut().for_each(|v| *v = 0.0);
+            for k in 0..SUB {
+                let sy = y as f32 + (k as f32 + 0.5) / SUB as f32;
+                xs.clear();
+                for i in 0..pts.len() {
+                    let (p, q) = (pts[i], pts[(i + 1) % pts.len()]);
+                    if (p.1 <= sy) != (q.1 <= sy) {
+                        xs.push((p.0 + (sy - p.1) / (q.1 - p.1) * (q.0 - p.0), if q.1 > p.1 { 1 } else { -1 }));
+                    }
+                }
+                xs.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let mut wind = 0;
+                let mut from = 0.0;
+                for &(x, d) in &xs {
+                    if wind == 0 {
+                        from = x;
+                    }
+                    wind += d;
+                    if wind == 0 {
+                        let (s, e) = ((from - b.x as f32).max(0.0), (x - b.x as f32).min(b.w as f32));
+                        let mut px = s.floor() as usize;
+                        while (px as f32) < e {
+                            cov[px] += (e.min(px as f32 + 1.0) - s.max(px as f32)) / SUB as f32;
+                            px += 1;
+                        }
+                    }
+                }
+            }
+            let row = (y * self.w + b.x) as usize;
+            for (i, v) in cov.iter().enumerate() {
+                if *v > 0.0 {
+                    self.px[row + i] = mix(self.px[row + i], c, (v.min(1.0) * a as f32) as u32);
+                }
+            }
+        }
+    }
+
     /// Copy a sub-rectangle of the buffer out as tightly packed rows.
     pub fn copy_rect(&self, r: Rect) -> Vec<u32> {
         let r = r.intersect(&self.bounds());
