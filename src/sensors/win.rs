@@ -37,6 +37,8 @@ struct Pdh {
     disk_r: Option<isize>,
     disk_w: Option<isize>,
     gpu_mem: Option<isize>,
+    pkg_power: Option<isize>,
+    thermal: Option<isize>,
     buf: Vec<u8>,
 }
 
@@ -67,6 +69,12 @@ impl Pdh {
                 disk_r: add("\\PhysicalDisk(_Total)\\Disk Read Bytes/sec"),
                 disk_w: add("\\PhysicalDisk(_Total)\\Disk Write Bytes/sec"),
                 gpu_mem: add("\\GPU Adapter Memory(*)\\Dedicated Usage"),
+                // Built into Windows, no driver needed: RAPL package power
+                // (milliwatts) through the Energy Meter Interface, and ACPI
+                // thermal zones (tenths of a kelvin).
+                pkg_power: add("\\Energy Meter(RAPL_Package0_PKG)\\Power"),
+                thermal: add("\\Thermal Zone Information(*)\\High Precision Temperature")
+                    .or_else(|| add("\\Thermal Zone Information(*)\\Temperature")),
                 query: q,
                 buf: Vec::new(),
             };
@@ -652,6 +660,18 @@ impl WinSensors {
             }
             s.uptime_secs = GetTickCount64() / 1000;
         }
+        // Driver-free fallbacks from Windows' own counters.
+        let mut win_power = None;
+        let mut win_temp = None;
+        if let Some(p) = &mut self.pdh {
+            win_power = p.value(p.pkg_power).filter(|v| *v > 0.0).map(|mw| (mw / 1000.0) as f32);
+            win_temp = p.array(p.thermal).and_then(|l| {
+                l.iter()
+                    .map(|(_, v)| if *v > 1000.0 { (*v / 10.0 - 273.15) as f32 } else { (*v - 273.15) as f32 })
+                    .filter(|t| *t > 0.0 && *t < 125.0)
+                    .reduce(f32::max)
+            });
+        }
         let (extra, src) = self.cpu_extra();
         if let Some(x) = extra {
             s.cpu_temp = x.temp;
@@ -660,7 +680,16 @@ impl WinSensors {
                 s.cpu_freq_mhz = Some(c);
             }
         }
-        s.cpu_sensor_source = src.to_string();
+        let mut src = src.to_string();
+        if s.cpu_power.is_none() && win_power.is_some() {
+            s.cpu_power = win_power;
+            src = if src.is_empty() { "WINDOWS".into() } else { src };
+        }
+        if s.cpu_temp.is_none() && win_temp.is_some() {
+            s.cpu_temp = win_temp;
+            src = if src.is_empty() { "WINDOWS".into() } else { src };
+        }
+        s.cpu_sensor_source = src;
         s.gpu = self.gpu(&gpu_mem);
         s
     }

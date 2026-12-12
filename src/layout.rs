@@ -1,85 +1,71 @@
-//! Which panels go on which monitor, and where they sit.
+//! Which widgets go on which monitor, and where they sit.
 //!
-//! Panels are spread across monitors by area (the clock always lives on the
-//! primary display), then packed per monitor in a masonry grid whose column
-//! count is chosen to make the panels as large as possible for that screen's
-//! size and orientation. A portrait screen naturally ends up with fewer,
-//! taller columns.
+//! Widgets are small and fixed-size (scaled with the screen), stacked into a
+//! compact cluster anchored to one side of the screen so the artwork stays
+//! the main thing. With several monitors the widgets are spread between them:
+//! the clock stays on the primary display and the art card prefers another.
 
 use crate::canvas::Rect;
 use crate::config::LayoutCfg;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum PanelKind {
+pub enum Widget {
     Clock,
     Cpu,
     Gpu,
-    Memory,
-    Power,
+    System,
+    Activity,
     Peaks,
-    Network,
+    Card,
 }
 
-pub const ALL_PANELS: [PanelKind; 7] = [
-    PanelKind::Clock,
-    PanelKind::Cpu,
-    PanelKind::Gpu,
-    PanelKind::Memory,
-    PanelKind::Power,
-    PanelKind::Peaks,
-    PanelKind::Network,
-];
+pub const ALL_WIDGETS: [Widget; 7] = [Widget::Clock, Widget::Cpu, Widget::Gpu, Widget::System, Widget::Activity, Widget::Peaks, Widget::Card];
 
-impl PanelKind {
-    pub fn from_name(s: &str) -> Option<PanelKind> {
+impl Widget {
+    pub fn from_name(s: &str) -> Option<Widget> {
         Some(match s.trim().to_ascii_lowercase().as_str() {
-            "clock" | "time" => PanelKind::Clock,
-            "cpu" | "processor" => PanelKind::Cpu,
-            "gpu" | "graphics" => PanelKind::Gpu,
-            "memory" | "mem" | "ram" => PanelKind::Memory,
-            "power" | "watts" => PanelKind::Power,
-            "peaks" | "peak" => PanelKind::Peaks,
-            "network" | "net" | "disk" => PanelKind::Network,
+            "clock" | "time" => Widget::Clock,
+            "cpu" | "processor" => Widget::Cpu,
+            "gpu" | "graphics" => Widget::Gpu,
+            "system" | "memory" | "mem" | "network" | "net" | "disk" => Widget::System,
+            "activity" | "graph" | "graphs" | "power" => Widget::Activity,
+            "peaks" | "peak" => Widget::Peaks,
+            "card" | "art" | "image" => Widget::Card,
             _ => return None,
         })
     }
 
-    fn span(self, cols: usize) -> usize {
+    /// Size at 1080p, in pixels.
+    fn size(self) -> (f32, f32) {
         match self {
-            PanelKind::Clock => cols.min(2),
-            _ => 1,
-        }
-    }
-
-    /// Height in units of one column width.
-    fn h_units(self, span: usize) -> f32 {
-        match self {
-            PanelKind::Clock => {
-                if span >= 2 {
-                    0.92
-                } else {
-                    0.66
-                }
-            }
-            PanelKind::Cpu | PanelKind::Gpu => 1.08,
-            PanelKind::Memory => 0.56,
-            PanelKind::Power => 0.80,
-            PanelKind::Peaks => 0.98,
-            PanelKind::Network => 0.80,
+            Widget::Clock => (560.0, 196.0),
+            Widget::Cpu => (440.0, 132.0),
+            Widget::Gpu => (440.0, 132.0),
+            Widget::System => (440.0, 112.0),
+            Widget::Activity => (440.0, 150.0),
+            Widget::Peaks => (440.0, 150.0),
+            Widget::Card => (300.0, 410.0),
         }
     }
 
     fn weight(self) -> f32 {
-        let s = self.span(4);
-        s as f32 * self.h_units(s)
+        let (w, h) = self.size();
+        w * h
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Anchor {
+    TopLeft,
+    Left,
+    BottomLeft,
+    TopRight,
+    Right,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Monitor {
-    /// Stable-ish identifier (device name / RandR output).
     pub id: String,
-    /// Position and size on the virtual desktop, in physical pixels.
     pub x: i32,
     pub y: i32,
     pub w: i32,
@@ -94,200 +80,136 @@ pub struct MonitorLayout {
     pub w: i32,
     pub h: i32,
     pub work: Rect,
-    pub panels: Vec<(PanelKind, Rect)>,
-    /// Rendering scale: 1.0 is a 440px-wide column.
-    pub scale: f32,
-    /// Scale of the screen itself relative to 1080p (for background details).
-    pub screen_scale: f32,
+    pub widgets: Vec<(Widget, Rect)>,
+    /// Pixel scale relative to a 1080p screen.
+    pub u: f32,
     pub index: usize,
     pub count: usize,
     pub portrait: bool,
 }
 
-/// Primary first, then left-to-right, top-to-bottom.
 pub fn sort_monitors(m: &mut [Monitor]) {
     m.sort_by_key(|x| (!x.primary, x.x, x.y));
 }
 
-pub fn assign(monitors: &[Monitor], cfg: &LayoutCfg) -> Vec<Vec<PanelKind>> {
+pub fn assign(monitors: &[Monitor], cfg: &LayoutCfg, with_card: bool) -> Vec<Vec<Widget>> {
     let n = monitors.len();
     if n == 0 {
         return vec![];
     }
+    let all: Vec<Widget> = ALL_WIDGETS.iter().copied().filter(|w| with_card || *w != Widget::Card).collect();
     if !cfg.monitors.is_empty() {
         return (0..n)
-            .map(|i| {
-                cfg.monitors
-                    .get(i)
-                    .map(|l| l.iter().filter_map(|s| PanelKind::from_name(s)).collect())
-                    .unwrap_or_default()
-            })
+            .map(|i| cfg.monitors.get(i).map(|l| l.iter().filter_map(|s| Widget::from_name(s)).collect()).unwrap_or_default())
             .collect();
     }
     if !cfg.spread || n == 1 {
-        return vec![ALL_PANELS.to_vec(); n];
+        return vec![all; n];
     }
     let mut out = vec![Vec::new(); n];
-    let cap: Vec<f32> = monitors
-        .iter()
-        .map(|m| (m.w as f32 * m.h as f32) / (1920.0 * 1080.0))
-        .collect();
+    let cap: Vec<f32> = monitors.iter().map(|m| (m.w as f32 * m.h as f32) / (1920.0 * 1080.0)).collect();
     let mut load = vec![0.0f32; n];
-    out[0].push(PanelKind::Clock);
-    load[0] += PanelKind::Clock.weight();
-    for k in ALL_PANELS.iter().skip(1) {
-        let mut best = 0;
-        let mut best_v = f32::MAX;
-        for i in 0..n {
-            let v = (load[i] + k.weight()) / cap[i].max(0.1);
-            if v < best_v - 1e-3 {
-                best_v = v;
-                best = i;
-            }
-        }
-        out[best].push(*k);
-        load[best] += k.weight();
+    out[0].push(Widget::Clock);
+    load[0] += Widget::Clock.weight();
+    if all.contains(&Widget::Card) {
+        out[1].push(Widget::Card);
+        load[1] += Widget::Card.weight();
+    }
+    for w in all.iter().filter(|w| !matches!(w, Widget::Clock | Widget::Card)) {
+        let best = (0..n)
+            .min_by(|&a, &b| ((load[a] + w.weight()) / cap[a]).partial_cmp(&((load[b] + w.weight()) / cap[b])).unwrap())
+            .unwrap();
+        out[best].push(*w);
+        load[best] += w.weight();
     }
     out
 }
 
-struct Placed {
-    kind: PanelKind,
-    col: usize,
-    span: usize,
-    y: f32,
-    h: f32,
-}
+pub fn layout(mon: &Monitor, widgets: &[Widget], cfg: &LayoutCfg, anchor: Anchor, index: usize, count: usize) -> MonitorLayout {
+    let short = mon.w.min(mon.h) as f32;
+    let work = if mon.work.is_empty() { Rect::new(0, 0, mon.w, mon.h) } else { mon.work };
+    let margin = (short * cfg.margin.clamp(0.0, 0.25)).round() as i32;
+    let avail = work.inset(margin);
+    let mut u = short / 1080.0 * cfg.scale.clamp(0.4, 3.0);
+    let mut out = MonitorLayout { w: mon.w, h: mon.h, work, widgets: vec![], u, index, count, portrait: mon.h > mon.w };
+    if widgets.is_empty() || avail.is_empty() {
+        return out;
+    }
+    let stack: Vec<Widget> = widgets.iter().copied().filter(|w| *w != Widget::Card).collect();
+    let card = widgets.contains(&Widget::Card);
 
-fn pack(kinds: &[PanelKind], cols: usize, col_w: f32, gap: f32) -> Option<(Vec<Placed>, f32)> {
-    let mut heights = vec![0.0f32; cols];
-    let mut out = Vec::new();
-    for &k in kinds {
-        let span = k.span(cols).min(cols);
-        let h = k.h_units(span) * col_w;
-        let mut best_c = 0;
-        let mut best_y = f32::MAX;
-        for c in 0..=(cols - span) {
-            let y = heights[c..c + span].iter().cloned().fold(0.0, f32::max);
-            if y < best_y - 0.5 {
-                best_y = y;
-                best_c = c;
+    for _ in 0..6 {
+        let gap = 16.0 * u;
+        // split the stack into columns that fit the available height
+        let mut cols: Vec<Vec<(Widget, f32, f32)>> = vec![vec![]];
+        let mut col_h = 0.0;
+        for w in &stack {
+            let (sw, sh) = w.size();
+            let (sw, sh) = (sw * u, sh * u);
+            if col_h > 0.0 && col_h + gap + sh > avail.h as f32 {
+                cols.push(vec![]);
+                col_h = 0.0;
+            }
+            col_h += if col_h > 0.0 { gap + sh } else { sh };
+            cols.last_mut().unwrap().push((*w, sw, sh));
+        }
+        cols.retain(|c| !c.is_empty());
+        let col_w: Vec<f32> = cols.iter().map(|c| c.iter().map(|x| x.1).fold(0.0, f32::max)).collect();
+        let col_h: Vec<f32> = cols.iter().map(|c| c.iter().map(|x| x.2).sum::<f32>() + gap * (c.len().max(1) - 1) as f32).collect();
+        let (cw, ch) = Widget::Card.size();
+        let (cw, ch) = (cw * u, ch * u);
+        let stack_w = col_w.iter().sum::<f32>() + gap * 1.5 * (cols.len().max(1) - 1) as f32;
+        let stack_h = col_h.iter().cloned().fold(0.0, f32::max);
+        // card beside the stack, or above it on narrow screens
+        let side = !card || stack_w + gap * 2.0 + cw <= avail.w as f32;
+        let (total_w, total_h) = if !card {
+            (stack_w, stack_h)
+        } else if side {
+            (stack_w + if stack.is_empty() { 0.0 } else { gap * 2.0 } + cw, stack_h.max(ch))
+        } else {
+            (stack_w.max(cw), stack_h + gap * 2.0 + ch)
+        };
+        if (total_w > avail.w as f32 || total_h > avail.h as f32) && u > 0.3 {
+            u *= ((avail.w as f32 / total_w).min(avail.h as f32 / total_h) * 0.98).min(0.95);
+            continue;
+        }
+        let right = matches!(anchor, Anchor::Right | Anchor::TopRight);
+        let ox = if right { avail.right() as f32 - total_w } else { avail.x as f32 };
+        let oy = match anchor {
+            Anchor::TopLeft | Anchor::TopRight => avail.y as f32,
+            Anchor::Left | Anchor::Right => avail.y as f32 + (avail.h as f32 - total_h) / 2.0,
+            Anchor::BottomLeft => avail.bottom() as f32 - total_h,
+        };
+        let mut place = |w: Widget, x: f32, y: f32, ww: f32, hh: f32| {
+            out.widgets.push((w, Rect::new(x.round() as i32, y.round() as i32, ww.round() as i32, hh.round() as i32)));
+        };
+        let (mut sx, sy) = (ox, oy);
+        if card {
+            if side {
+                // card on the outer side when anchored right, inner side otherwise
+                let card_x = if right { ox } else { ox + stack_w + if stack.is_empty() { 0.0 } else { gap * 2.0 } };
+                if right {
+                    sx = ox + cw + gap * 2.0;
+                }
+                place(Widget::Card, card_x, oy, cw, ch);
+            } else {
+                place(Widget::Card, ox, oy, cw, ch);
             }
         }
-        for hh in &mut heights[best_c..best_c + span] {
-            *hh = best_y + h + gap;
+        let sy = if card && !side { sy + ch + gap * 2.0 } else { sy };
+        let mut x = sx;
+        for (ci, c) in cols.iter().enumerate() {
+            let mut y = sy;
+            for (w, ww, hh) in c {
+                place(*w, x, y, *ww, *hh);
+                y += hh + gap;
+            }
+            x += col_w[ci] + gap * 1.5;
         }
-        out.push(Placed {
-            kind: k,
-            col: best_c,
-            span,
-            y: best_y,
-            h,
-        });
+        break;
     }
-    if heights.iter().any(|&h| h == 0.0) {
-        return None; // an empty column looks broken
-    }
-    let total = heights.iter().cloned().fold(0.0, f32::max) - gap;
-    // Stretch the last panel of each column down to the common bottom.
-    for i in 0..out.len() {
-        let (c0, c1, y) = (out[i].col, out[i].col + out[i].span, out[i].y);
-        let last = !out
-            .iter()
-            .enumerate()
-            .any(|(j, q)| j != i && q.col < c1 && q.col + q.span > c0 && q.y > y);
-        if last {
-            out[i].h = total - y;
-        }
-    }
-    Some((out, total))
-}
-
-pub fn layout(
-    mon: &Monitor,
-    kinds: &[PanelKind],
-    cfg: &LayoutCfg,
-    index: usize,
-    count: usize,
-) -> MonitorLayout {
-    let short = mon.w.min(mon.h) as f32;
-    let margin = (short * cfg.margin.clamp(0.0, 0.25)).round();
-    let work = if mon.work.is_empty() {
-        Rect::new(0, 0, mon.w, mon.h)
-    } else {
-        mon.work
-    };
-    let avail = Rect::new(
-        work.x + margin as i32,
-        work.y + margin as i32,
-        work.w - 2 * margin as i32,
-        work.h - 2 * margin as i32,
-    );
-    let gap = (short * 0.017).round().max(6.0);
-    let max_col_w = short * 0.8;
-    let mut base = MonitorLayout {
-        w: mon.w,
-        h: mon.h,
-        work,
-        panels: vec![],
-        scale: 1.0,
-        screen_scale: short / 1080.0,
-        index,
-        count,
-        portrait: mon.h > mon.w,
-    };
-    if kinds.is_empty() || avail.is_empty() {
-        return base;
-    }
-    let max_cols = ((avail.w as f32 / (short * 0.36)).round() as usize)
-        .clamp(1, 6)
-        .min(kinds.iter().map(|k| k.span(6)).sum());
-
-    // Pick the column count that gives the biggest panels.
-    let mut best: Option<(f32, f32, usize)> = None; // (eff col_w, fill, cols)
-    for cols in 1..=max_cols {
-        let col_w = (avail.w as f32 - gap * (cols - 1) as f32) / cols as f32;
-        let Some((_, total)) = pack(kinds, cols, col_w, gap) else {
-            continue;
-        };
-        let fit = (avail.h as f32 / total).min(1.0);
-        let eff = (col_w * fit).min(max_col_w);
-        let fill = (total * fit / avail.h as f32).min(1.0);
-        let better = match best {
-            None => true,
-            Some((be, bf, _)) => eff > be + 1.0 || ((eff - be).abs() <= 1.0 && fill > bf),
-        };
-        if better {
-            best = Some((eff, fill, cols));
-        }
-    }
-    let Some((_, _, cols)) = best else {
-        return base;
-    };
-
-    // Final pass at the chosen width; gaps scale with the panels.
-    let mut col_w = (avail.w as f32 - gap * (cols - 1) as f32) / cols as f32;
-    let (_, total) = pack(kinds, cols, col_w, gap).unwrap();
-    let fit = (avail.h as f32 / total).min(1.0).min(max_col_w / col_w);
-    col_w *= fit;
-    let g = gap * fit;
-    let (placed, total) = pack(kinds, cols, col_w, g).unwrap();
-    let grid_w = col_w * cols as f32 + g * (cols - 1) as f32;
-    let ox = avail.x as f32 + (avail.w as f32 - grid_w) / 2.0;
-    let oy = avail.y as f32 + ((avail.h as f32 - total) / 2.0).max(0.0);
-    for p in placed {
-        let x = ox + p.col as f32 * (col_w + g);
-        let w = col_w * p.span as f32 + g * (p.span - 1) as f32;
-        let r = Rect::new(
-            x.round() as i32,
-            (oy + p.y).round() as i32,
-            w.round() as i32,
-            p.h.round() as i32,
-        );
-        base.panels.push((p.kind, r));
-    }
-    base.scale = (col_w / 440.0).clamp(0.45, 3.0);
-    base
+    out.u = u;
+    out
 }
 
 #[cfg(test)]
@@ -295,44 +217,29 @@ mod tests {
     use super::*;
 
     fn mon(w: i32, h: i32, primary: bool) -> Monitor {
-        Monitor {
-            id: String::new(),
-            x: 0,
-            y: 0,
-            w,
-            h,
-            work: Rect::new(0, 0, w, h - 48),
-            primary,
-        }
+        Monitor { id: String::new(), x: 0, y: 0, w, h, work: Rect::new(0, 0, w, h - 48), primary }
     }
 
     #[test]
     fn spreads_without_duplicates() {
         let ms = vec![mon(1920, 1080, true), mon(1080, 1920, false)];
-        let a = assign(&ms, &LayoutCfg::default());
+        let a = assign(&ms, &LayoutCfg::default(), true);
         let total: usize = a.iter().map(|v| v.len()).sum();
-        assert_eq!(total, ALL_PANELS.len());
-        assert!(a[0].contains(&PanelKind::Clock));
-        assert!(!a[1].is_empty());
+        assert_eq!(total, ALL_WIDGETS.len());
+        assert!(a[0].contains(&Widget::Clock));
+        assert!(a[1].contains(&Widget::Card));
     }
 
     #[test]
-    fn panels_fit_inside_screen() {
-        for (w, h) in [
-            (1920, 1080),
-            (1080, 1920),
-            (2560, 1440),
-            (3440, 1440),
-            (1280, 800),
-        ] {
-            let m = mon(w, h, true);
-            let l = layout(&m, &ALL_PANELS, &LayoutCfg::default(), 0, 1);
-            assert_eq!(l.panels.len(), ALL_PANELS.len());
-            for (_, r) in &l.panels {
-                assert!(
-                    r.x >= 0 && r.y >= 0 && r.right() <= w && r.bottom() <= h,
-                    "{w}x{h}: {r:?}"
-                );
+    fn widgets_fit_inside_screen() {
+        for (w, h) in [(1920, 1080), (1080, 1920), (2560, 1440), (3440, 1440), (1280, 800), (800, 1280)] {
+            for anchor in [Anchor::TopLeft, Anchor::Left, Anchor::BottomLeft, Anchor::Right] {
+                let m = mon(w, h, true);
+                let l = layout(&m, &ALL_WIDGETS, &LayoutCfg::default(), anchor, 0, 1);
+                assert_eq!(l.widgets.len(), ALL_WIDGETS.len());
+                for (_, r) in &l.widgets {
+                    assert!(r.x >= 0 && r.y >= 0 && r.right() <= w && r.bottom() <= h, "{w}x{h} {anchor:?}: {r:?}");
+                }
             }
         }
     }

@@ -43,6 +43,8 @@ thread_local! {
     static REBUILD_AT: Cell<Option<Instant>> = const { Cell::new(None) };
     static RELOAD: Cell<bool> = const { Cell::new(false) };
     static WAKE: Cell<bool> = const { Cell::new(false) };
+    static THEME_PICK: Cell<Option<usize>> = const { Cell::new(None) };
+    static THEME_NOW: Cell<usize> = const { Cell::new(0) };
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
 }
 
@@ -51,6 +53,7 @@ static HOST: AtomicIsize = AtomicIsize::new(0);
 const WM_TRAY: u32 = WM_APP + 1;
 const ID_RELOAD: usize = 1;
 const ID_QUIT: usize = 2;
+const ID_THEME0: usize = 100;
 
 fn schedule_rebuild(ms: u64) {
     REBUILD_AT.with(|r| r.set(Some(Instant::now() + Duration::from_millis(ms))));
@@ -148,6 +151,15 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 let menu = CreatePopupMenu();
                 let r = wide("Reload config");
                 let q = wide("Quit IdleFrame");
+                let sub = CreatePopupMenu();
+                let cur = THEME_NOW.with(|t| t.get());
+                for (i, (_, label)) in crate::theme::THEMES.iter().enumerate() {
+                    let l = wide(label);
+                    let flags = if i == cur { MF_STRING | MF_CHECKED } else { MF_STRING };
+                    AppendMenuW(sub, flags, ID_THEME0 + i, l.as_ptr());
+                }
+                let tl = wide("Theme");
+                AppendMenuW(menu, MF_POPUP, sub as usize, tl.as_ptr());
                 AppendMenuW(menu, MF_STRING, ID_RELOAD, r.as_ptr());
                 AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
                 AppendMenuW(menu, MF_STRING, ID_QUIT, q.as_ptr());
@@ -171,6 +183,10 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     }
                     ID_QUIT => {
                         DestroyWindow(hwnd);
+                    }
+                    c if c >= ID_THEME0 && c < ID_THEME0 + crate::theme::THEMES.len() => {
+                        THEME_PICK.with(|t| t.set(Some(c - ID_THEME0)));
+                        schedule_rebuild(0);
                     }
                     _ => {}
                 }
@@ -390,6 +406,8 @@ impl Backend {
     }
 
     unsafe fn build(&mut self, app: &mut App) {
+        let cur = crate::theme::THEMES.iter().position(|t| t.0 == app.theme.name).unwrap_or(0);
+        THEME_NOW.with(|t| t.set(cur));
         self.destroy_walls();
         let mons = monitors();
         self.host = find_host();
@@ -469,9 +487,12 @@ impl Backend {
         }
         if let Host::Progman { workerw, .. } = self.host {
             if !last.is_null() {
+                // The normal wallpaper's WorkerW goes to the very bottom of
+                // Progman's children, below every one of our windows. (Putting
+                // it just below the last one hid the first monitor's window.)
                 SetWindowPos(
                     workerw,
-                    last,
+                    HWND_BOTTOM,
                     0,
                     0,
                     0,
@@ -673,6 +694,9 @@ pub fn run(mut app: App) {
                     if RELOAD.with(|r| r.replace(false)) {
                         app.reload_config();
                     }
+                    if let Some(i) = THEME_PICK.with(|t| t.take()) {
+                        app.set_theme(crate::theme::THEMES[i].0);
+                    }
                     be.build(&mut app);
                     last_mons = monitors();
                 }
@@ -688,6 +712,9 @@ pub fn run(mut app: App) {
             if now >= next_tick || woke {
                 if now >= next_tick {
                     app.tick();
+                    if app.take_rebuild() {
+                        schedule_rebuild(0);
+                    }
                 }
                 be.update_covered(app.cfg.pause_when_covered);
                 be.render(&mut app, false);

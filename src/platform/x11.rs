@@ -180,7 +180,7 @@ impl Backend {
                 WindowClass::INPUT_OUTPUT,
                 0,
                 &CreateWindowAux::new()
-                    .background_pixel(app.colors.bg)
+                    .background_pixel(0x050505)
                     .event_mask(EventMask::EXPOSURE),
             )?;
             self.c
@@ -287,6 +287,9 @@ pub fn run(mut app: App) -> Res<()> {
         }
         if now >= next_tick {
             app.tick();
+            if app.take_rebuild() {
+                rebuild_at = Some(Instant::now());
+            }
             for i in 0..be.walls.len() {
                 let dirty = app.render(&mut be.walls[i].screen);
                 for r in dirty {

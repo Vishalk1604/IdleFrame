@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod art;
 mod canvas;
 mod config;
 mod font;
@@ -7,39 +8,30 @@ mod layout;
 mod platform;
 mod render;
 mod sensors;
+mod theme;
 
 use canvas::Rect;
-use chrono::Timelike;
+use chrono::{Datelike, Timelike};
 use config::Config;
 use font::Fonts;
 use layout::Monitor;
-use render::{Colors, Frame, Screen};
+use render::{CardSource, Frame, Screen};
 use sensors::{History, Peaks, Sensors, Snapshot};
+use theme::Theme;
 
 pub fn log(msg: &str) {
-    let line = format!(
-        "[{}] {msg}\n",
-        chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
-    );
+    let line = format!("[{}] {msg}\n", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
     eprint!("{line}");
-    if let Some(dir) = config::default_path().parent() {
-        let p = dir.join("idleframe.log");
-        // keep the log tiny
-        if std::fs::metadata(&p)
-            .map(|m| m.len() > 256 * 1024)
-            .unwrap_or(false)
-        {
-            let _ = std::fs::remove_file(&p);
-        }
-        if std::fs::create_dir_all(dir).is_ok() {
-            use std::io::Write;
-            if let Ok(mut f) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(p)
-            {
-                let _ = f.write_all(line.as_bytes());
-            }
+    let dir = config::config_dir();
+    let p = dir.join("idleframe.log");
+    // keep the log tiny
+    if std::fs::metadata(&p).map(|m| m.len() > 256 * 1024).unwrap_or(false) {
+        let _ = std::fs::remove_file(&p);
+    }
+    if std::fs::create_dir_all(&dir).is_ok() {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+            let _ = f.write_all(line.as_bytes());
         }
     }
 }
@@ -48,11 +40,13 @@ pub struct App {
     pub cfg: Config,
     cfg_path: Option<String>,
     pub fonts: Fonts,
-    pub colors: Colors,
+    pub theme: Theme,
     sensors: Sensors,
     pub hist: History,
     pub peaks: Peaks,
     pub snap: Snapshot,
+    day: u32,
+    rebuild: bool,
 }
 
 fn hm() -> (u32, u32) {
@@ -60,12 +54,19 @@ fn hm() -> (u32, u32) {
     (n.hour(), n.minute())
 }
 
+fn pick_theme(cfg: &Config) -> Theme {
+    if !cfg.theme.is_empty() {
+        return theme::get(&cfg.theme);
+    }
+    theme::get(&config::saved_theme().unwrap_or_else(|| "ridge".into()))
+}
+
 impl App {
     pub fn new(cfg_path: Option<String>) -> Result<App, String> {
         let cfg = config::load(cfg_path.as_deref());
         let fonts = Fonts::load(&cfg.fonts.display, &cfg.fonts.mono)?;
         Ok(App {
-            colors: Colors::from(&cfg.theme),
+            theme: pick_theme(&cfg),
             sensors: Sensors::new(&cfg.sensors),
             fonts,
             cfg,
@@ -73,6 +74,8 @@ impl App {
             hist: History::new(),
             peaks: Peaks::new(hm()),
             snap: Snapshot::default(),
+            day: chrono::Local::now().ordinal(),
+            rebuild: false,
         })
     }
 
@@ -84,10 +87,22 @@ impl App {
                 Err(e) => log(&e),
             }
         }
-        self.colors = Colors::from(&cfg.theme);
+        self.theme = pick_theme(&cfg);
         self.sensors = Sensors::new(&cfg.sensors);
         self.cfg = cfg;
         log("config reloaded");
+    }
+
+    /// Switch theme and remember the choice.
+    pub fn set_theme(&mut self, name: &str) {
+        self.theme = theme::get(name);
+        config::save_theme(self.theme.name);
+        log(&format!("theme: {}", self.theme.name));
+    }
+
+    /// True once after midnight (the moon card and date art change daily).
+    pub fn take_rebuild(&mut self) -> bool {
+        std::mem::replace(&mut self.rebuild, false)
     }
 
     /// Sample all sensors once and update history and peaks.
@@ -95,32 +110,53 @@ impl App {
         self.snap = self.sensors.sample();
         self.hist.push(&self.snap);
         self.peaks.update(&self.snap, hm());
+        let d = chrono::Local::now().ordinal();
+        if d != self.day {
+            self.day = d;
+            self.rebuild = true;
+        }
     }
 
-    /// Lay out panels for the given monitors and draw their static layer.
+    fn card_source(&self) -> CardSource {
+        let dir = if self.cfg.cards_dir.is_empty() { config::config_dir().join("cards") } else { std::path::PathBuf::from(&self.cfg.cards_dir) };
+        let mut imgs: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+            .map(|d| {
+                d.flatten()
+                    .map(|e| e.path())
+                    .filter(|p| matches!(p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(), Some("png" | "jpg" | "jpeg")))
+                    .collect()
+            })
+            .unwrap_or_default();
+        imgs.sort();
+        if imgs.is_empty() {
+            CardSource::Art(self.theme.card)
+        } else {
+            let i = chrono::Local::now().ordinal() as usize % imgs.len();
+            CardSource::Image(imgs[i].clone())
+        }
+    }
+
+    /// Lay out widgets for the given monitors and draw their static layer.
     pub fn build_screens(&mut self, mons: &[Monitor]) -> Vec<Screen> {
         self.fonts.clear_cache();
-        let assign = layout::assign(mons, &self.cfg.layout);
+        let assign = layout::assign(mons, &self.cfg.layout, self.cfg.card);
+        let card = self.card_source();
+        let now = chrono::Local::now();
         mons.iter()
             .enumerate()
             .map(|(i, m)| {
-                let l = layout::layout(m, &assign[i], &self.cfg.layout, i, mons.len());
+                let anchor = if m.h > m.w { self.theme.anchor_portrait } else { self.theme.anchor };
+                let l = layout::layout(m, &assign[i], &self.cfg.layout, anchor, i, mons.len());
                 let mut s = Screen::new(l);
-                s.draw_static(&mut self.fonts, &self.colors);
+                s.draw_static(&mut self.fonts, &self.theme, &card, now);
                 s
             })
             .collect()
     }
 
     pub fn render(&mut self, screen: &mut Screen) -> Vec<Rect> {
-        let fr = Frame {
-            snap: &self.snap,
-            hist: &self.hist,
-            peaks: &self.peaks,
-            now: chrono::Local::now(),
-            cfg: &self.cfg,
-        };
-        screen.draw_dynamic(&mut self.fonts, &self.colors, &fr)
+        let fr = Frame { snap: &self.snap, hist: &self.hist, peaks: &self.peaks, now: chrono::Local::now(), cfg: &self.cfg };
+        screen.draw_dynamic(&mut self.fonts, &self.theme, &fr)
     }
 }
 
@@ -164,6 +200,7 @@ USAGE: idleframe [options]
 
   (no options)            run as the live wallpaper
   --config <file>         use this config file instead of the default
+  --theme <name>          ridge, lunar, starfield or mono (remembered)
   --snapshot <dir>        render each monitor once to <dir>/idleframe-N.bmp and exit
   --monitors <spec>       with --snapshot/--export: fake monitors, e.g. 2560x1440,1080x1920
   --seconds <n>           with --snapshot: sample for n seconds first (default 3)
@@ -251,6 +288,13 @@ fn main() {
         }
     };
 
+    if let Some(t) = arg_value(&args, "--theme") {
+        if arg_value(&args, "--snapshot").is_some() || arg_value(&args, "--export").is_some() {
+            app.theme = theme::get(&t); // previews don't change the saved choice
+        } else {
+            app.set_theme(&t);
+        }
+    }
     let fake = arg_value(&args, "--monitors").map(|s| parse_monitors(&s));
 
     if let Some(dir) = arg_value(&args, "--snapshot") {

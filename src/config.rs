@@ -4,28 +4,39 @@ use std::path::PathBuf;
 #[derive(Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Config {
-    /// How often stats are sampled and the wallpaper redrawn, in milliseconds.
+    /// Theme: ridge, lunar, starfield, mono. Empty = last one picked from
+    /// the tray menu (or ridge).
+    pub theme: String,
+    /// How often stats are sampled and redrawn, in milliseconds.
     pub interval_ms: u64,
     pub clock_24h: bool,
     pub show_seconds: bool,
     /// Stop drawing on a monitor while a fullscreen or maximised window covers it.
     pub pause_when_covered: bool,
+    /// Show the art card (moon / planet, or your own images).
+    pub card: bool,
+    /// Folder with your own .png/.jpg images for the card. Empty = the
+    /// "cards" folder next to the config file.
+    pub cards_dir: String,
+    /// Show card images in grayscale so they sit in the black theme.
+    pub card_grayscale: bool,
     pub layout: LayoutCfg,
     pub fonts: FontCfg,
     pub sensors: SensorCfg,
-    pub theme: Theme,
 }
 
 #[derive(Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct LayoutCfg {
-    /// Spread panels across monitors instead of showing everything on each one.
+    /// Spread widgets across monitors instead of showing everything on each one.
     pub spread: bool,
-    /// Optional manual assignment: one list of panel names per monitor, primary
-    /// first. Panel names: clock, cpu, gpu, memory, power, peaks, network.
+    /// Optional manual assignment: one list of widget names per monitor,
+    /// primary first. Names: clock, cpu, gpu, system, activity, peaks, card.
     pub monitors: Vec<Vec<String>>,
     /// Fraction of the shorter screen side used as outer margin.
     pub margin: f32,
+    /// Size of the widgets (1.0 = default).
+    pub scale: f32,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -39,115 +50,62 @@ pub struct FontCfg {
 #[serde(default)]
 pub struct SensorCfg {
     pub nvidia: bool,
-    /// Windows: read CPU temperature/power from HWiNFO's shared memory.
+    /// Windows: prefer HWiNFO's shared memory for CPU temperature/power.
     pub hwinfo: bool,
-    /// Windows: read CPU temperature/power from LibreHardwareMonitor's web server.
+    /// Windows: LibreHardwareMonitor's web server ("" to disable).
     pub lhm_address: String,
     /// Don't wake a sleeping laptop dGPU just to read its stats.
     pub respect_gpu_sleep: bool,
 }
 
-#[derive(Deserialize, Clone, Debug)]
-#[serde(default)]
-pub struct Theme {
-    pub background: String,
-    pub grid: String,
-    pub lines: String,
-    pub panel: String,
-    pub border: String,
-    pub tick: String,
-    pub label: String,
-    pub text: String,
-    pub dim: String,
-    pub accent: String,
-    pub warm: String,
-    pub hot: String,
-}
-
 impl Default for Config {
     fn default() -> Self {
         Config {
+            theme: String::new(),
             interval_ms: 1000,
             clock_24h: true,
             show_seconds: true,
             pause_when_covered: true,
+            card: true,
+            cards_dir: String::new(),
+            card_grayscale: true,
             layout: LayoutCfg::default(),
             fonts: FontCfg::default(),
             sensors: SensorCfg::default(),
-            theme: Theme::default(),
         }
     }
 }
 
 impl Default for LayoutCfg {
     fn default() -> Self {
-        LayoutCfg {
-            spread: true,
-            monitors: vec![],
-            margin: 0.045,
-        }
+        LayoutCfg { spread: true, monitors: vec![], margin: 0.05, scale: 1.0 }
     }
 }
 
 impl Default for SensorCfg {
     fn default() -> Self {
-        SensorCfg {
-            nvidia: true,
-            hwinfo: true,
-            lhm_address: "127.0.0.1:8085".into(),
-            respect_gpu_sleep: true,
-        }
+        SensorCfg { nvidia: true, hwinfo: true, lhm_address: "127.0.0.1:8085".into(), respect_gpu_sleep: true }
     }
 }
 
-impl Default for Theme {
-    fn default() -> Self {
-        Theme {
-            background: "#070707".into(),
-            grid: "#161616".into(),
-            lines: "#141414".into(),
-            panel: "#0b0b0b".into(),
-            border: "#232323".into(),
-            tick: "#6a6a6a".into(),
-            label: "#5c5c5c".into(),
-            text: "#e6e6e6".into(),
-            dim: "#8a8a8a".into(),
-            accent: "#cfcfcf".into(),
-            warm: "#d6a24a".into(),
-            hot: "#d9604c".into(),
-        }
-    }
-}
-
-pub fn parse_color(s: &str, fallback: u32) -> u32 {
-    let t = s.trim().trim_start_matches('#');
-    if t.len() == 6 {
-        if let Ok(v) = u32::from_str_radix(t, 16) {
-            return v;
-        }
-    }
-    fallback
-}
-
-pub fn default_path() -> PathBuf {
+pub fn config_dir() -> PathBuf {
     #[cfg(windows)]
     {
         let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
-        PathBuf::from(base).join("IdleFrame").join("config.toml")
+        PathBuf::from(base).join("IdleFrame")
     }
     #[cfg(not(windows))]
     {
         let base = std::env::var("XDG_CONFIG_HOME")
             .ok()
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| {
-                format!(
-                    "{}/.config",
-                    std::env::var("HOME").unwrap_or_else(|_| ".".into())
-                )
-            });
-        PathBuf::from(base).join("idleframe").join("config.toml")
+            .unwrap_or_else(|| format!("{}/.config", std::env::var("HOME").unwrap_or_else(|_| ".".into())));
+        PathBuf::from(base).join("idleframe")
     }
+}
+
+pub fn default_path() -> PathBuf {
+    config_dir().join("config.toml")
 }
 
 pub fn load(path: Option<&str>) -> Config {
@@ -156,13 +114,21 @@ pub fn load(path: Option<&str>) -> Config {
         Ok(s) => match toml::from_str::<Config>(&s) {
             Ok(c) => c,
             Err(e) => {
-                crate::log(&format!(
-                    "config error in {}: {e}; using defaults",
-                    p.display()
-                ));
+                crate::log(&format!("config error in {}: {e}; using defaults", p.display()));
                 Config::default()
             }
         },
         Err(_) => Config::default(),
     }
+}
+
+/// The theme picked from the tray menu is remembered here.
+pub fn saved_theme() -> Option<String> {
+    std::fs::read_to_string(config_dir().join("theme")).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+pub fn save_theme(name: &str) {
+    let d = config_dir();
+    let _ = std::fs::create_dir_all(&d);
+    let _ = std::fs::write(d.join("theme"), name);
 }
