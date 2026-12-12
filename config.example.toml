@@ -1,0 +1,41 @@
+# IdleFrame configuration.
+# Copy to:  Windows  %APPDATA%\IdleFrame\config.toml
+#           Linux    ~/.config/idleframe/config.toml
+# then pick "Reload config" from the tray icon (Windows) or restart.
+
+interval_ms = 1000          # sample + redraw period
+clock_24h = true
+show_seconds = true
+pause_when_covered = true   # skip drawing a monitor while a maximised/fullscreen window covers it
+
+[layout]
+spread = true               # spread panels across monitors instead of repeating them
+margin = 0.045              # outer margin as a fraction of the shorter screen side
+# Manual placement, one list per monitor (primary first). Leave empty for automatic.
+# Panels: clock, cpu, gpu, memory, power, peaks, network
+# monitors = [["clock", "cpu", "memory"], ["gpu", "power", "peaks", "network"]]
+monitors = []
+
+[fonts]
+display = ""                # path to a .ttf/.otf; empty = Bahnschrift (Windows) / fontconfig sans (Linux)
+mono = ""                   # empty = Cascadia Mono (Windows) / fontconfig monospace (Linux)
+
+[sensors]
+nvidia = true               # NVML
+hwinfo = true               # Windows: HWiNFO shared memory for CPU temp/power
+lhm_address = "127.0.0.1:8085"   # Windows: LibreHardwareMonitor web server; "" to disable
+respect_gpu_sleep = true    # don't wake a sleeping laptop dGPU just to read it
+
+[theme]
+background = "#070707"
+grid       = "#161616"
+lines      = "#141414"
+panel      = "#0b0b0b"
+border     = "#232323"
+tick       = "#6a6a6a"
+label      = "#5c5c5c"
+text       = "#e6e6e6"
+dim        = "#8a8a8a"
+accent     = "#cfcfcf"
+warm       = "#d6a24a"      # temps >= 78 °C
+hot        = "#d9604c"      # temps >= 90 °C
