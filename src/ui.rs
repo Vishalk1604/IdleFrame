@@ -5,7 +5,7 @@
 use crate::canvas::{mix, Canvas, Rect};
 use crate::config::Config;
 use crate::font::{Face, Fonts};
-use crate::layout::MonitorLayout;
+use crate::layout::Widget as W;
 use crate::theme::{self, ACCENTS, THEMES};
 use toml::Value;
 
@@ -44,7 +44,10 @@ fn thumbnail(name: &str, w: i32, h: i32) -> Canvas {
     let t = theme::get(name);
     let (bw, bh) = (w * 3, h * 3);
     let mut big = Canvas::new(bw, bh);
-    let l = MonitorLayout { w: bw, h: bh, work: big.bounds(), widgets: vec![], u: bh as f32 / 720.0, index: 0, count: 1, portrait: false };
+    // lay out the usual widgets so the art makes room for them as it would
+    let mon = crate::layout::Monitor { id: String::new(), x: 0, y: 0, w: bw, h: bh, work: big.bounds(), primary: true };
+    let ws = [W::Clock, W::Cpu, W::Gpu, W::System, W::Activity, W::Peaks];
+    let l = crate::layout::layout(&mon, &ws, &crate::config::LayoutCfg::default(), t.anchor, t.places, false, 0, 1);
     theme::draw_scene(&t, &mut big, &l, 0.18);
     let mut out = Canvas::new(w, h);
     for y in 0..h {
@@ -58,22 +61,25 @@ fn thumbnail(name: &str, w: i32, h: i32) -> Canvas {
                     b += p & 255;
                 }
             }
-            let up = |c: u32| ((c as f32 / 9.0 * 1.7) as u32).min(255);
+            // lift the shadows so it reads small, without burning out chrome
+            let up = |c: u32| ((c as f32 / 9.0 / 255.0).powf(0.72) * 255.0) as u32;
             out.px[(y * w + x) as usize] = up(r) << 16 | up(g) << 8 | up(b);
         }
     }
     // a hint of where the widgets sit
-    let u = h as f32 / 96.0;
-    let y0 = match t.anchor {
-        crate::layout::Anchor::BottomLeft => h - (52.0 * u) as i32,
-        crate::layout::Anchor::Left => (26.0 * u) as i32,
-        _ => (9.0 * u) as i32,
-    };
-    let x = (9.0 * u) as i32;
-    out.fill_alpha(Rect::new(x, y0, (34.0 * u) as i32, (9.0 * u) as i32), 0xd8d8d8, 230);
-    for k in 0..2 {
-        let r = Rect::new(x, y0 + ((14.0 + k as f32 * 15.0) * u) as i32, (46.0 * u) as i32, (12.0 * u) as i32);
-        out.grad_fill(r, 0x3a3a3a, 0x2a2a2a, 240);
+    for (wd, r) in &l.widgets {
+        let r = Rect::new(r.x / 3, r.y / 3, (r.w / 3).max(2), (r.h / 3).max(2));
+        if *wd == W::Clock {
+            let cw = r.w * 2 / 3;
+            let x = if t.skin == theme::Skin::Chrome { r.x + (r.w - cw) / 2 } else { r.x };
+            out.fill_alpha(Rect::new(x, r.y + r.h / 5, cw, r.h * 2 / 5), 0xd8d8d8, 235);
+        } else if t.skin == theme::Skin::Tile {
+            out.grad_fill(r, 0x3a3a3a, 0x2a2a2a, 240);
+        } else {
+            out.fill_alpha(Rect::new(r.x, r.y, r.w * 3 / 4, 1), 0x9a9a9a, 255);
+            out.fill_alpha(Rect::new(r.x, r.y + 3, r.w / 2, (r.h / 5).max(2)), 0x5a5a5a, 230);
+            out.fill_alpha(Rect::new(r.x, r.y + 3 + r.h / 3, r.w * 2 / 3, (r.h / 6).max(1)), 0x3c3c3c, 230);
+        }
     }
     out
 }

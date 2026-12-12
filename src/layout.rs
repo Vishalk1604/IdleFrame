@@ -41,7 +41,7 @@ impl Widget {
             Widget::Clock => (560.0, 196.0),
             Widget::Cpu => (440.0, 160.0),
             Widget::Gpu => (440.0, 160.0),
-            Widget::System => (440.0, 118.0),
+            Widget::System => (440.0, 144.0),
             Widget::Activity => (440.0, 150.0),
             Widget::Peaks => (440.0, 150.0),
             Widget::Card => (300.0, 410.0),
@@ -101,6 +101,8 @@ pub struct MonitorLayout {
     pub index: usize,
     pub count: usize,
     pub portrait: bool,
+    /// True when the theme's own arrangement was used (not the stack).
+    pub arranged: bool,
 }
 
 pub fn sort_monitors(m: &mut [Monitor]) {
@@ -140,15 +142,128 @@ pub fn assign(monitors: &[Monitor], cfg: &LayoutCfg, with_card: bool) -> Vec<Vec
     out
 }
 
-pub fn layout(mon: &Monitor, widgets: &[Widget], cfg: &LayoutCfg, anchor: Anchor, index: usize, count: usize) -> MonitorLayout {
+/// Where a widget goes across the screen, relative to the usable area or to
+/// another widget placed earlier.
+#[derive(Clone, Copy, Debug)]
+pub enum X {
+    /// The point `f` of the way across; the widget's `a` point sits on it.
+    At(f32, f32),
+    /// Just left / right of another widget.
+    Left(Widget),
+    Right(Widget),
+    /// Lined up with another widget: 0 left edges, 0.5 centres, 1 right edges.
+    Under(Widget, f32),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Y {
+    At(f32, f32),
+    Below(Widget),
+    Above(Widget),
+    /// Lined up with another widget: 0 tops, 1 bottoms.
+    With(Widget, f32),
+}
+
+/// One candidate position. A theme lists these in order; each widget takes
+/// the first one whose references are already placed. Offsets are in 1080p
+/// pixels.
+#[derive(Clone, Copy, Debug)]
+pub struct Place {
+    pub w: Widget,
+    pub x: X,
+    pub y: Y,
+    pub dx: f32,
+    pub dy: f32,
+}
+
+pub const fn at(w: Widget, x: X, y: Y) -> Place {
+    Place { w, x, y, dx: 0.0, dy: 0.0 }
+}
+
+pub const fn nudge(w: Widget, x: X, y: Y, dx: f32, dy: f32) -> Place {
+    Place { w, x, y, dx, dy }
+}
+
+/// Try a theme's arrangement; None if it doesn't fit cleanly.
+fn arrange(widgets: &[Widget], places: &[Place], avail: Rect, u: f32, mirror: bool) -> Option<Vec<(Widget, Rect)>> {
+    let gap = 24.0 * u;
+    let mut out: Vec<(Widget, Rect)> = Vec::new();
+    let get = |out: &Vec<(Widget, Rect)>, w: Widget| out.iter().find(|p| p.0 == w).map(|p| p.1);
+    let (ax, aw) = (avail.x as f32, avail.w as f32);
+    // mirroring flips every horizontal rule
+    let fx = |v: f32| if mirror { 1.0 - v } else { v };
+    for p in places {
+        if !widgets.contains(&p.w) || get(&out, p.w).is_some() {
+            continue;
+        }
+        let (sw, sh) = p.w.size();
+        let (ww, hh) = (sw * u, sh * u);
+        let x = match p.x {
+            X::At(f, a) => Some(ax + fx(f) * aw - fx(a) * ww),
+            X::Left(o) | X::Right(o) => get(&out, o).map(|r| {
+                let left = matches!(p.x, X::Left(_)) != mirror;
+                if left { r.x as f32 - gap - ww } else { r.right() as f32 + gap }
+            }),
+            X::Under(o, a) => get(&out, o).map(|r| r.x as f32 + fx(a) * (r.w as f32 - ww)),
+        };
+        let y = match p.y {
+            Y::At(f, a) => Some(avail.y as f32 + f * avail.h as f32 - a * hh),
+            Y::Below(o) => get(&out, o).map(|r| r.bottom() as f32 + gap),
+            Y::Above(o) => get(&out, o).map(|r| r.y as f32 - gap - hh),
+            Y::With(o, a) => get(&out, o).map(|r| r.y as f32 + a * (r.h as f32 - hh)),
+        };
+        if let (Some(x), Some(y)) = (x, y) {
+            let x = x + if mirror { -p.dx } else { p.dx } * u;
+            let y = y + p.dy * u;
+            // keep it on the screen
+            let x = x.min(avail.right() as f32 - ww).max(ax);
+            let y = y.min(avail.bottom() as f32 - hh).max(avail.y as f32);
+            out.push((p.w, Rect::new(x.round() as i32, y.round() as i32, ww.round() as i32, hh.round() as i32)));
+        }
+    }
+    if out.len() != widgets.len() {
+        #[cfg(test)]
+        eprintln!("unplaced: {:?}", widgets.iter().filter(|w| !out.iter().any(|o| o.0 == **w)).collect::<Vec<_>>());
+        return None;
+    }
+    let pad = (6.0 * u) as i32;
+    for (i, (_, a)) in out.iter().enumerate() {
+        if a.x < avail.x || a.y < avail.y || a.right() > avail.right() || a.bottom() > avail.bottom() {
+            return None;
+        }
+        for (_, b) in &out[i + 1..] {
+            if !a.inset(-pad).intersect(b).is_empty() {
+                #[cfg(test)]
+                eprintln!("overlap {a:?} {b:?}");
+                return None;
+            }
+        }
+    }
+    Some(out)
+}
+
+pub fn layout(mon: &Monitor, widgets: &[Widget], cfg: &LayoutCfg, anchor: Anchor, places: &[Place], mirror: bool, index: usize, count: usize) -> MonitorLayout {
     let short = mon.w.min(mon.h) as f32;
     let work = if mon.work.is_empty() { Rect::new(0, 0, mon.w, mon.h) } else { mon.work };
     let margin = (short * cfg.margin.clamp(0.0, 0.25)).round() as i32;
     let avail = work.inset(margin);
     let mut u = short / 1080.0 * cfg.scale.clamp(0.4, 3.0);
-    let mut out = MonitorLayout { w: mon.w, h: mon.h, work, widgets: vec![], u, index, count, portrait: mon.h > mon.w };
+    let mut out = MonitorLayout { w: mon.w, h: mon.h, work, widgets: vec![], u, index, count, portrait: mon.h > mon.w, arranged: false };
     if widgets.is_empty() || avail.is_empty() {
         return out;
+    }
+    // A theme's own arrangement on wide screens, shrinking a little if needed.
+    if !places.is_empty() && !out.portrait {
+        let mut k = u;
+        for _ in 0..5 {
+            if let Some(ws) = arrange(widgets, places, avail, k, mirror) {
+                out.widgets = ws;
+                out.u = k;
+                out.arranged = true;
+                return out;
+            }
+            k *= 0.92;
+        }
     }
     let stack: Vec<Widget> = widgets.iter().copied().filter(|w| *w != Widget::Card).collect();
     let card = widgets.contains(&Widget::Card);
@@ -266,14 +381,39 @@ mod tests {
         for (w, h) in [(1920, 1080), (1080, 1920), (2560, 1440), (3440, 1440), (1280, 800), (800, 1280)] {
             for anchor in [Anchor::TopLeft, Anchor::Left, Anchor::BottomLeft, Anchor::Right, Anchor::BottomRight] {
                 let m = mon(w, h, true);
-                let l = layout(&m, &ALL_WIDGETS, &LayoutCfg::default(), anchor, 0, 1);
+                let l = layout(&m, &ALL_WIDGETS, &LayoutCfg::default(), anchor, &[], false, 0, 1);
                 assert_eq!(l.widgets.len(), ALL_WIDGETS.len());
-                for (_, r) in &l.widgets {
-                    assert!(r.x >= 0 && r.y >= 0 && r.right() <= w && r.bottom() <= h, "{w}x{h} {anchor:?}: {r:?}");
-                }
-                for (i, (a, r)) in l.widgets.iter().enumerate() {
-                    for (b, o) in &l.widgets[i + 1..] {
-                        assert!(r.intersect(o).is_empty(), "{w}x{h} {anchor:?}: {a:?} overlaps {b:?}");
+                check(&l, &format!("{w}x{h} {anchor:?}"));
+            }
+        }
+    }
+
+    fn check(l: &MonitorLayout, what: &str) {
+        for (_, r) in &l.widgets {
+            assert!(r.x >= 0 && r.y >= 0 && r.right() <= l.w && r.bottom() <= l.h, "{what}: {r:?}");
+        }
+        for (i, (a, r)) in l.widgets.iter().enumerate() {
+            for (b, o) in &l.widgets[i + 1..] {
+                assert!(r.intersect(o).is_empty(), "{what}: {a:?} overlaps {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn theme_arrangements_fit() {
+        let subsets: [&[Widget]; 3] = [&ALL_WIDGETS, &[Widget::Clock, Widget::Cpu, Widget::Gpu, Widget::System, Widget::Peaks], &[Widget::Card, Widget::Activity]];
+        for (name, _) in crate::theme::THEMES {
+            let t = crate::theme::get(name);
+            for (w, h) in [(1920, 1080), (2560, 1440), (3440, 1440), (1280, 800), (1366, 768), (1080, 1920)] {
+                for ws in subsets {
+                    for mirror in [false, true] {
+                        let m = mon(w, h, true);
+                        let l = layout(&m, ws, &LayoutCfg::default(), t.anchor, t.places, mirror, 0, 1);
+                        assert_eq!(l.widgets.len(), ws.len(), "{name} {w}x{h}");
+                        check(&l, &format!("{name} {w}x{h} mirror={mirror}"));
+                        if w > h && w >= 1920 {
+                            assert!(l.arranged, "{name} {w}x{h} {ws:?} fell back to the stack");
+                        }
                     }
                 }
             }

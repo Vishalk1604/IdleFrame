@@ -3,7 +3,7 @@
 
 use crate::art::{self, gray, Rng};
 use crate::canvas::{Canvas, Rect};
-use crate::layout::{Anchor, MonitorLayout};
+use crate::layout::{at, nudge, Anchor, MonitorLayout, Place, Widget as W, X, Y};
 
 pub const THEMES: [(&str, &str); 8] = [
     ("ridge", "Ridge — mountains at night"),
@@ -49,8 +49,24 @@ pub struct Palette {
     pub tile_alpha: u32,
 }
 
+/// How the stats are dressed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Skin {
+    /// Shaded square tiles.
+    Tile,
+    /// No box: text on a soft shadow, with a hairline rule.
+    Loose,
+    /// No box: a hairline rail down the left side.
+    Rail,
+    /// No box: chrome blades and thorn brackets.
+    Chrome,
+}
+
 pub struct Theme {
     pub name: &'static str,
+    pub skin: Skin,
+    /// Where the widgets go on wide screens (tall screens use the stack).
+    pub places: &'static [Place],
     pub scene: Scene,
     pub pal: Palette,
     pub anchor: Anchor,
@@ -65,10 +81,126 @@ impl Theme {
     }
 }
 
-/// The four cybersigilism themes share everything but the artwork.
-fn inked(name: &'static str, scene: Scene) -> Theme {
+use crate::layout::X::{Right, Under};
+use crate::layout::Y::{Below, With};
+
+/// Clock top left, the rest scattered: two on the right under the moon,
+/// the graph down on the ridges.
+const RIDGE: &[Place] = &[
+    at(W::Clock, X::At(0.0, 0.0), Y::At(0.0, 0.0)),
+    nudge(W::System, Under(W::Clock, 0.0), Below(W::Clock), 0.0, 40.0),
+    at(W::Cpu, X::At(1.0, 1.0), Y::At(0.30, 0.0)),
+    nudge(W::Gpu, Under(W::Cpu, 1.0), Below(W::Cpu), -70.0, 0.0),
+    at(W::Peaks, X::At(1.0, 1.0), Y::At(1.0, 1.0)),
+    at(W::Activity, X::At(0.0, 0.0), Y::At(1.0, 1.0)),
+    at(W::Card, X::At(0.5, 0.5), Y::At(1.0, 1.0)),
+];
+
+/// An editorial column down the left, the clock as a caption at the bottom,
+/// the moon to the right.
+const LUNAR: &[Place] = &[
+    at(W::Cpu, X::At(0.0, 0.0), Y::At(0.0, 0.0)),
+    nudge(W::Gpu, Under(W::Cpu, 0.0), Below(W::Cpu), 56.0, 0.0),
+    at(W::Gpu, X::At(0.0, 0.0), Y::At(0.0, 0.0)),
+    at(W::System, Under(W::Cpu, 0.0), Below(W::Gpu)),
+    at(W::System, X::At(0.0, 0.0), Y::At(0.42, 0.5)),
+    at(W::Peaks, Right(W::Gpu), With(W::Gpu, 0.0)),
+    nudge(W::Peaks, Right(W::Cpu), With(W::Cpu, 0.0), 30.0, 0.0),
+    at(W::Peaks, X::At(0.0, 0.0), Y::At(0.0, 0.0)),
+    at(W::Activity, Under(W::Peaks, 0.0), Below(W::Peaks)),
+    at(W::Activity, X::At(0.0, 0.0), Y::At(0.0, 0.0)),
+    at(W::Clock, X::At(0.0, 0.0), Y::At(1.0, 1.0)),
+    nudge(W::Card, Right(W::Clock), With(W::Clock, 1.0), 20.0, 0.0),
+    at(W::Card, X::At(0.0, 0.0), Y::At(1.0, 1.0)),
+];
+
+/// Scattered like stars, the clock in the middle; lines join them.
+const STARFIELD: &[Place] = &[
+    at(W::Clock, X::At(0.5, 0.5), Y::At(0.46, 0.5)),
+    at(W::Cpu, X::At(0.0, 0.0), Y::At(0.0, 0.0)),
+    nudge(W::Gpu, X::At(1.0, 1.0), Y::At(0.0, 0.0), -40.0, 30.0),
+    nudge(W::System, X::At(0.0, 0.0), Y::At(1.0, 1.0), 60.0, 0.0),
+    at(W::Activity, X::At(1.0, 1.0), Y::At(1.0, 1.0)),
+    at(W::Peaks, X::At(1.0, 1.0), Y::At(0.6, 0.5)),
+    at(W::Card, X::At(0.0, 0.0), Y::At(0.55, 0.5)),
+];
+
+/// A bento block of tiles, snug against each other.
+const MONO: &[Place] = &[
+    at(W::Clock, X::At(0.0, 0.0), Y::At(0.0, 0.0)),
+    at(W::Peaks, Right(W::Clock), With(W::Clock, 1.0)),
+    at(W::Cpu, Under(W::Clock, 0.0), Below(W::Clock)),
+    at(W::Cpu, X::At(0.0, 0.0), Y::At(0.0, 0.0)),
+    at(W::Gpu, Right(W::Cpu), With(W::Cpu, 0.0)),
+    at(W::Gpu, X::At(0.0, 0.0), Y::At(0.0, 0.0)),
+    at(W::System, Under(W::Cpu, 0.0), Below(W::Cpu)),
+    at(W::System, X::At(0.0, 0.0), Y::At(1.0, 1.0)),
+    at(W::Activity, Right(W::System), With(W::System, 0.0)),
+    at(W::Activity, X::At(0.0, 0.0), Y::At(0.0, 0.0)),
+    at(W::Peaks, X::At(0.0, 0.0), Y::At(1.0, 1.0)),
+    at(W::Card, X::At(1.0, 1.0), Y::At(1.0, 1.0)),
+];
+
+/// Mirrored columns either side of the crest, the clock centred above it.
+const SIGIL: &[Place] = &[
+    at(W::Clock, X::At(0.5, 0.5), Y::At(0.0, 0.0)),
+    at(W::Cpu, X::At(0.0, 0.0), Y::At(0.3, 0.0)),
+    at(W::Activity, Under(W::Cpu, 0.0), Below(W::Cpu)),
+    at(W::Activity, X::At(0.0, 0.0), Y::At(0.3, 0.0)),
+    at(W::System, X::At(0.0, 0.0), Y::At(1.0, 1.0)),
+    at(W::Card, X::At(1.0, 1.0), Y::At(0.0, 0.0)),
+    at(W::Gpu, Under(W::Card, 1.0), Below(W::Card)),
+    at(W::Gpu, X::At(1.0, 1.0), Y::At(0.3, 0.0)),
+    at(W::Peaks, X::At(1.0, 1.0), Y::At(1.0, 1.0)),
+];
+
+/// Columns on both sides up top, the wings between, the clock under them.
+const SERAPH: &[Place] = &[
+    at(W::Clock, X::At(0.5, 0.5), Y::At(1.0, 1.0)),
+    at(W::Cpu, X::At(0.0, 0.0), Y::At(0.0, 0.0)),
+    at(W::Gpu, Under(W::Cpu, 0.0), Below(W::Cpu)),
+    at(W::Gpu, X::At(0.0, 0.0), Y::At(0.0, 0.0)),
+    at(W::Activity, Under(W::Gpu, 0.0), Below(W::Gpu)),
+    at(W::Activity, X::At(0.0, 0.0), Y::At(0.0, 0.0)),
+    at(W::System, X::At(1.0, 1.0), Y::At(0.0, 0.0)),
+    at(W::Peaks, Under(W::System, 1.0), Below(W::System)),
+    at(W::Peaks, X::At(1.0, 1.0), Y::At(0.0, 0.0)),
+    at(W::Card, X::At(1.0, 1.0), Y::At(1.0, 1.0)),
+];
+
+/// The four corners, the star in the middle.
+const NOVA: &[Place] = &[
+    at(W::Clock, X::At(0.0, 0.0), Y::At(0.0, 0.0)),
+    at(W::Peaks, Under(W::Clock, 0.0), Below(W::Clock)),
+    at(W::Peaks, X::At(0.0, 0.0), Y::At(0.0, 0.0)),
+    at(W::Cpu, X::At(1.0, 1.0), Y::At(0.0, 0.0)),
+    at(W::Activity, Under(W::Cpu, 1.0), Below(W::Cpu)),
+    at(W::Activity, X::At(1.0, 1.0), Y::At(0.0, 0.0)),
+    at(W::Gpu, X::At(1.0, 1.0), Y::At(1.0, 1.0)),
+    at(W::System, X::At(0.0, 0.0), Y::At(1.0, 1.0)),
+    at(W::Card, Under(W::Peaks, 0.0), Below(W::Peaks)),
+    at(W::Card, X::At(0.0, 0.0), Y::At(0.5, 0.5)),
+];
+
+/// One column down the middle, vines climbing in from both sides.
+const THORN: &[Place] = &[
+    at(W::Clock, X::At(0.5, 0.5), Y::At(0.02, 0.0)),
+    nudge(W::Cpu, X::At(0.5, 1.0), Below(W::Clock), -12.0, 0.0),
+    nudge(W::Gpu, X::At(0.5, 0.0), Below(W::Clock), 12.0, 0.0),
+    at(W::System, Under(W::Cpu, 1.0), Below(W::Cpu)),
+    at(W::System, X::At(0.5, 1.0), Y::At(0.5, 0.5)),
+    at(W::Activity, Under(W::Gpu, 0.0), Below(W::Gpu)),
+    at(W::Activity, X::At(0.5, 0.5), Y::At(0.5, 0.5)),
+    at(W::Peaks, X::At(0.5, 0.5), Below(W::System)),
+    at(W::Peaks, X::At(0.5, 0.5), Below(W::Activity)),
+    at(W::Peaks, X::At(0.5, 0.5), Y::At(1.0, 1.0)),
+    at(W::Card, X::At(1.0, 1.0), Y::At(1.0, 1.0)),
+];
+
+/// The four cybersigilism themes share the palette and the chrome skin.
+fn inked(name: &'static str, scene: Scene, places: &'static [Place]) -> Theme {
     let pal = Palette { tiles: [0x0d0d0d, 0x121212, 0x0a0a0a, 0x161616], tile_alpha: 222, ..base_palette() };
-    Theme { name, scene, pal, anchor: Anchor::TopLeft, anchor_portrait: Anchor::BottomLeft, card: CardArt::Sigil }
+    Theme { name, skin: Skin::Chrome, places, scene, pal, anchor: Anchor::TopLeft, anchor_portrait: Anchor::BottomLeft, card: CardArt::Sigil }
 }
 
 fn base_palette() -> Palette {
@@ -88,9 +220,11 @@ fn base_palette() -> Palette {
 
 pub fn get(name: &str) -> Theme {
     match name.trim().to_ascii_lowercase().as_str() {
-        "lunar" | "moon" => Theme { name: "lunar", scene: Scene::Lunar, pal: base_palette(), anchor: Anchor::Left, anchor_portrait: Anchor::BottomLeft, card: CardArt::Planet },
+        "lunar" | "moon" => Theme { name: "lunar", skin: Skin::Rail, places: LUNAR, scene: Scene::Lunar, pal: base_palette(), anchor: Anchor::Left, anchor_portrait: Anchor::BottomLeft, card: CardArt::Planet },
         "starfield" | "stars" => Theme {
             name: "starfield",
+            skin: Skin::Loose,
+            places: STARFIELD,
             scene: Scene::Starfield,
             pal: Palette { tile_alpha: 200, ..base_palette() },
             anchor: Anchor::BottomLeft,
@@ -99,17 +233,19 @@ pub fn get(name: &str) -> Theme {
         },
         "mono" | "minimal" | "tiles" => Theme {
             name: "mono",
+            skin: Skin::Tile,
+            places: MONO,
             scene: Scene::Mono,
             pal: Palette { tiles: [0x131313, 0x1a1a1a, 0x101010, 0x1f1f1f], tile_alpha: 255, ..base_palette() },
             anchor: Anchor::TopLeft,
             anchor_portrait: Anchor::TopLeft,
             card: CardArt::Moon,
         },
-        "sigil" => inked("sigil", Scene::Sigil),
-        "thorn" | "thorns" => inked("thorn", Scene::Thorn),
-        "seraph" | "wings" => inked("seraph", Scene::Seraph),
-        "nova" => inked("nova", Scene::Nova),
-        _ => Theme { name: "ridge", scene: Scene::Ridge, pal: base_palette(), anchor: Anchor::TopLeft, anchor_portrait: Anchor::TopLeft, card: CardArt::Planet },
+        "sigil" => inked("sigil", Scene::Sigil, SIGIL),
+        "thorn" | "thorns" => inked("thorn", Scene::Thorn, THORN),
+        "seraph" | "wings" => inked("seraph", Scene::Seraph, SERAPH),
+        "nova" => inked("nova", Scene::Nova, NOVA),
+        _ => Theme { name: "ridge", skin: Skin::Loose, places: RIDGE, scene: Scene::Ridge, pal: base_palette(), anchor: Anchor::TopLeft, anchor_portrait: Anchor::TopLeft, card: CardArt::Planet },
     }
 }
 
@@ -146,7 +282,7 @@ pub fn draw_scene(t: &Theme, cv: &mut Canvas, l: &MonitorLayout, moon_age: f32) 
         Scene::Lunar => {
             art::sky(cv, full, 4.0, 6.0, seed);
             art::stars(cv, full, 0.35, seed as u64, None);
-            let (cx, cy, r) = if l.portrait { (l.w as f32 * flip(0.55), l.h as f32 * 0.27, l.w as f32 * 0.36) } else { (l.w as f32 * flip(0.70), l.h as f32 * 0.48, l.h as f32 * 0.31) };
+            let (cx, cy, r) = lunar_moon(l);
             // orbit hairlines and ticks around the moon
             orbit(cv, cx, cy, r * 1.32, 0x1c1c1c, seed);
             orbit(cv, cx, cy, r * 1.62, 0x141414, seed ^ 99);
@@ -159,21 +295,26 @@ pub fn draw_scene(t: &Theme, cv: &mut Canvas, l: &MonitorLayout, moon_age: f32) 
             art::constellations(cv, full, seed as u64 ^ 0x55, 4, 0x2a2a2a);
         }
         Scene::Sigil | Scene::Seraph | Scene::Nova => {
-            art::sky(cv, full, 4.0, 8.0, seed);
-            art::stars(cv, full, 0.18, seed as u64, None);
-            // the piece sits opposite the widgets (above them on tall screens)
-            let (cx, cy) = if l.portrait { (l.w as f32 * 0.5, l.h as f32 * 0.31) } else { (l.w as f32 * flip(0.66), l.h as f32 * 0.5) };
-            let room = if l.portrait { l.w as f32 * 0.5 } else { (l.w as f32 * 0.34).min(l.h as f32 * 0.62) };
-            match t.scene {
-                Scene::Sigil => crate::sigil::crest(cv, cx, cy, (l.h as f32 * 0.34).min(room * 0.72), seed as u64, 150.0),
-                Scene::Seraph => crate::sigil::wings(cv, cx, cy, room * 0.6, seed as u64),
-                _ => crate::sigil::nova(cv, cx, cy, (l.h as f32 * 0.33).min(room * 0.72), seed as u64),
-            }
+            art::sky(cv, full, 3.0, 9.0, seed);
+            art::stars(cv, full, 0.16, seed as u64, None);
+            let (mut m, pref, cap, glints) = match t.scene {
+                Scene::Sigil => (crate::sigil::crest(seed as u64), (0.5, 0.56), 0.80, 5),
+                Scene::Seraph => (crate::sigil::wings(seed as u64), (0.5, 0.46), 0.70, 6),
+                _ => (crate::sigil::nova(seed as u64), (0.5, 0.52), 0.80, 6),
+            };
+            fit_art(&mut m, l, pref, cap);
+            let mut look = crate::metal::Look::new(seed as u64);
+            look.glints = glints;
+            m.render(cv, look);
         }
         Scene::Thorn => {
-            art::sky(cv, full, 4.0, 7.0, seed);
+            art::sky(cv, full, 3.0, 8.0, seed);
             art::stars(cv, full, 0.12, seed as u64, None);
-            crate::sigil::thorns(cv, seed as u64, mirror);
+            for (i, m) in crate::sigil::thorns(l.w as f32, l.h as f32, seed as u64).iter().enumerate() {
+                let mut look = crate::metal::Look::new(seed as u64 + i as u64);
+                look.glints = 4;
+                m.render(cv, look);
+            }
         }
         Scene::Mono => {
             cv.fill(full, 0x070707);
@@ -202,6 +343,58 @@ pub fn draw_scene(t: &Theme, cv: &mut Canvas, l: &MonitorLayout, moon_age: f32) 
                 }
             }
         }
+    }
+}
+
+/// Scale and move a piece built around (0, 0) into the biggest clear space
+/// the widgets leave, preferring the spot `pref` (fractions of the screen).
+/// `cap` limits its height to that fraction of the screen.
+fn fit_art(m: &mut crate::metal::Metal, l: &MonitorLayout, pref: (f32, f32), cap: f32) {
+    let (bx0, by0, bx1, by1) = m.bounds();
+    let (w, h) = (l.w as f32, l.h as f32);
+    let edge = w.min(h) * 0.03;
+    let pad = 28.0 * l.u;
+    let kcap = (h * cap / (by1 - by0)).min(w * 0.62 / (bx1 - bx0));
+    let room = |cx: f32, cy: f32| -> f32 {
+        // largest scale that keeps the box on screen and clear of every widget
+        let mut k = kcap
+            .min((cx - edge) / -bx0)
+            .min((w - edge - cx) / bx1)
+            .min((cy - edge) / -by0)
+            .min((h - edge - cy) / by1);
+        for (_, r) in &l.widgets {
+            let (rx0, ry0, rx1, ry1) = (r.x as f32 - pad, r.y as f32 - pad, r.right() as f32 + pad, r.bottom() as f32 + pad);
+            let kx = if rx1 < cx { (cx - rx1) / -bx0 } else if rx0 > cx { (rx0 - cx) / bx1 } else { 0.0 };
+            let ky = if ry1 < cy { (cy - ry1) / -by0 } else if ry0 > cy { (ry0 - cy) / by1 } else { 0.0 };
+            k = k.min(kx.max(ky));
+        }
+        k.max(0.0)
+    };
+    let mut best = (f32::MIN, pref.0 * w, pref.1 * h, 0.0);
+    for i in 0..=24 {
+        for j in 0..=16 {
+            let (fx, fy) = (0.1 + 0.8 * i as f32 / 24.0, 0.15 + 0.7 * j as f32 / 16.0);
+            let (cx, cy) = (fx * w, fy * h);
+            let k = room(cx, cy);
+            let d = (fx - pref.0).hypot(fy - pref.1);
+            let score = k * (1.0 - 0.35 * d);
+            if score > best.0 {
+                best = (score, cx, cy, k);
+            }
+        }
+    }
+    let k = best.3.max(kcap * 0.3);
+    m.place(k, best.1, best.2);
+}
+
+/// Where the lunar theme's moon sits: opposite the widgets.
+pub fn lunar_moon(l: &MonitorLayout) -> (f32, f32, f32) {
+    let mirror = !l.widgets.is_empty() && l.widgets.iter().all(|w| w.1.x > l.w / 2);
+    let flip = |x: f32| if mirror { 1.0 - x } else { x };
+    if l.portrait {
+        (l.w as f32 * flip(0.55), l.h as f32 * 0.27, l.w as f32 * 0.36)
+    } else {
+        (l.w as f32 * flip(0.70), l.h as f32 * 0.48, l.h as f32 * 0.31)
     }
 }
 

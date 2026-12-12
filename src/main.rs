@@ -5,8 +5,10 @@ mod canvas;
 mod config;
 mod font;
 mod layout;
+mod metal;
 mod platform;
 mod render;
+mod selfpower;
 mod sensors;
 mod sigil;
 mod theme;
@@ -53,6 +55,8 @@ pub struct App {
     anim_start: Option<std::time::Instant>,
     day: u32,
     rebuild: bool,
+    /// IdleFrame's own (estimated) power use.
+    pub meter: selfpower::Meter,
 }
 
 fn hm() -> (u32, u32) {
@@ -116,6 +120,7 @@ impl App {
             anim_start: None,
             day: chrono::Local::now().ordinal(),
             rebuild: false,
+            meter: selfpower::Meter::new(),
         })
     }
 
@@ -173,6 +178,7 @@ impl App {
     pub fn tick(&mut self) {
         self.from = self.view.clone();
         self.snap = self.sensors.sample();
+        self.meter.update(&self.snap);
         self.settle();
         self.hist.push(&self.snap);
         self.peaks.update(&self.snap, hm());
@@ -225,7 +231,8 @@ impl App {
                     "right" => anchor = anchor.on_side(true),
                     _ => {}
                 }
-                let l = layout::layout(m, &assign[i], &self.cfg.layout, anchor, i, mons.len());
+                let mirror = self.cfg.position == "right";
+                let l = layout::layout(m, &assign[i], &self.cfg.layout, anchor, self.theme.places, mirror, i, mons.len());
                 let mut s = Screen::new(l);
                 s.draw_static(&mut self.fonts, &self.theme, &card, now);
                 s
@@ -238,7 +245,7 @@ impl App {
     }
 
     pub fn render_some(&mut self, screen: &mut Screen, which: &dyn Fn(layout::Widget) -> bool) -> Vec<Rect> {
-        let fr = Frame { snap: &self.view, hist: &self.hist, peaks: &self.peaks, now: chrono::Local::now(), cfg: &self.cfg };
+        let fr = Frame { snap: &self.view, hist: &self.hist, peaks: &self.peaks, now: chrono::Local::now(), cfg: &self.cfg, own_w: self.meter.watts, own_wh: self.meter.lifetime_wh };
         screen.draw_dynamic(&mut self.fonts, &self.theme, &fr, which)
     }
 }

@@ -191,6 +191,21 @@ impl Fonts {
         color: u32,
         tracking: f32,
     ) -> f32 {
+        self.draw_fill(c, f, px, x, y, text, tracking, &|_, _| color)
+    }
+
+    /// Like `draw`, with the colour of each pixel from `fill(x, y)`.
+    pub fn draw_fill(
+        &mut self,
+        c: &mut Canvas,
+        f: Face,
+        px: f32,
+        x: f32,
+        y: f32,
+        text: &str,
+        tracking: f32,
+        fill: &dyn Fn(i32, i32) -> u32,
+    ) -> f32 {
         let key_px = (px * 4.0).round() as u32;
         let mut pen = x;
         let mut prev: Option<GlyphId> = None;
@@ -235,7 +250,7 @@ impl Fonts {
                     for gx in 0..g.w {
                         let a = g.cov[(gy * g.w + gx) as usize] as u32;
                         if a > 0 {
-                            c.blend(ox + gx, oy + gy, color, a);
+                            c.blend(ox + gx, oy + gy, fill(ox + gx, oy + gy), a);
                         }
                     }
                 }

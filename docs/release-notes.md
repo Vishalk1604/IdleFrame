@@ -5,7 +5,17 @@
 * **Linux (X11):** `idleframe-linux-x86_64.tar.gz`. Compiled and render-tested in CI, not yet
   tried on a real desktop.
 
-## What's new in 0.2.0
+## What's new in 0.3.0
+
+* The cybersigilism themes are now real chrome: shaded 3D silver with reflections, highlights,
+  glints and a soft glow, and bolder mirrored designs.
+* Every theme lays out its stats differently: loose text with survey lines (ridge), a rail
+  column with bearing rays (lunar), a constellation (starfield), a bento block (mono), and
+  mirrored chrome columns with a centred chrome clock (sigil, thorn, seraph, nova).
+* New *SELF* row: IdleFrame's own estimated power draw and its lifetime energy use.
+* Theme previews in the settings window show each layout.
+
+## 0.2.0
 
 * Settings window: start with Windows, theme previews, accent colour, widget size and position,
   12/24-hour clock, °C/°F, animation and more.

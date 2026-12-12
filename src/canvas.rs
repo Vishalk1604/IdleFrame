@@ -83,6 +83,10 @@ impl Canvas {
         self.clip = r.intersect(&self.bounds());
     }
 
+    pub fn clip(&self) -> Rect {
+        self.clip
+    }
+
     pub fn reset_clip(&mut self) {
         self.clip = self.bounds();
     }
