@@ -5,7 +5,12 @@
 * **Linux (X11):** `idleframe-linux-x86_64.tar.gz`. Compiled and render-tested in CI, not yet
   tried on a real desktop.
 
-## What's new in 0.6.0
+## What's new in 0.6.1
+
+* **Liquid is dark again.** Fewer, larger, smoother folds with deep blacks between them, still
+  sharp everywhere.
+
+## 0.6.0
 
 * **Sigil, seraph and nova are redrawn for the whole screen.** Instead of one bright piece in the
   middle, each spreads ornate chrome over the full screen: gothic crosses with spines, beads,

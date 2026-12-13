@@ -280,7 +280,7 @@ pub fn accent_color(name: &str) -> u32 {
 }
 
 /// Bump when the ray-traced art changes, so old cached renders are dropped.
-const ART_VERSION: u32 = 6;
+const ART_VERSION: u32 = 7;
 
 /// Paint the scene. `moon_age` is the real lunar phase (0..1).
 /// The ray-traced scenes take seconds, so they come from the disk cache when

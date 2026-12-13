@@ -98,7 +98,7 @@ cr.interpolation = "EASE"
 stops = [(0.0, 0.0), (0.5, 0.0), (0.53, 0.6), (0.6, 0.03), (0.8, 0.004), (1.0, 0.006)]
 if kind == "liquid":
     # a little more dim fill so the folds keep some body between the lines
-    stops = [(0.0, 0.0), (0.5, 0.0), (0.53, 0.6), (0.6, 0.05), (0.8, 0.02), (1.0, 0.035)]
+    stops = [(0.0, 0.0), (0.5, 0.0), (0.53, 0.5), (0.6, 0.02), (0.8, 0.003), (1.0, 0.005)]
 if kind == "mercury":
     # a brighter sky overhead: the ribbons' tops mirror it as silver, while
     # the black liquid reflects only a few percent of it
@@ -152,7 +152,7 @@ r.image_settings.file_format = "PNG"
 r.image_settings.color_mode = "RGB"
 scene.view_settings.view_transform = "AgX"
 scene.view_settings.look = "AgX - Medium High Contrast"
-scene.view_settings.exposure = 0.4 if kind == "mercury" else 0.6
+scene.view_settings.exposure = 0.4
 c = scene.cycles
 c.device = "GPU"
 prefs = bpy.context.preferences.addons["cycles"].preferences

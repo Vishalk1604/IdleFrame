@@ -93,8 +93,8 @@ pub fn heightmap(sheet: bool, n: usize, seed: u32) -> (Vec<u16>, f32) {
     if sheet {
         let a = crate::art::Rng::new(seed as u64 ^ 0x5e7).range(0.25, 0.9) * if seed & 2 == 0 { 1.0 } else { -1.0 };
         let flow = Flow { seed: seed ^ 0x1100, k: 1.0, dir: (a.cos(), a.sin()) };
-        let unit = 1.25 / hf;
-        amp = hf * 0.045;
+        let unit = 0.8 / hf;
+        amp = hf * 0.06;
         rt::par_rows(&mut out, n, |row0, rows| {
             for (j, row) in rows.chunks_mut(n).enumerate() {
                 let y = (row0 + j) as f32;

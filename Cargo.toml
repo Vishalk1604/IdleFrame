@@ -1,6 +1,6 @@
 [package]
 name = "idleframe"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2021"
 description = "A minimal, low-overhead live system-stats wallpaper for Windows and Linux"
 license = "MIT"
