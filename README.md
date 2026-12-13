@@ -33,7 +33,7 @@ Right-clicking the tray icon gives quick access to themes, *Pause updates* and *
 | **starfield**: stats joined like a constellation<br>![starfield](docs/theme-starfield.png) | **mono**: a bento block of tiles with cut marks<br>![mono](docs/theme-mono.png) |
 | **sigil**: a chrome crest (cybersigilism)<br>![sigil](docs/theme-sigil.png) | **thorn**: chrome barbed vines<br>![thorn](docs/theme-thorn.png) |
 | **seraph**: chrome blade wings<br>![seraph](docs/theme-seraph.png) | **nova**: chrome needle star<br>![nova](docs/theme-nova.png) |
-| **liquid**: liquid silver over the whole screen, standing in a black pool<br>![liquid](docs/theme-liquid.png) | |
+| **liquid**: a full-screen sheet of dark molten silver<br>![liquid](docs/theme-liquid.png) | **mercury**: silver ribbons standing in a black pool<br>![mercury](docs/theme-mercury.png) |
 
 Each theme places the stats its own way: loose text with hairlines over the art, a rail
 column, tiles, or mirrored columns either side of the art. The cybersigilism artwork is
@@ -41,8 +41,9 @@ ray traced as polished silver. Every stroke is a real 3D tube, and branches flow
 with small rounded fillets. Each pixel takes 4 to 16 samples (more on edges and sharp
 highlights), and each sample is reflected off the metal with Fresnel silver, bounced once more so
 the metal reflects itself, and lit by a studio of softboxes and strip lights. Ambient occlusion,
-a soft shadow, bloom and star glints finish it. The *liquid* theme traces ribbons of mercury
-along a flowing noise field, with droplets and a rippled black pool that mirrors them.
+a soft shadow, bloom and star glints finish it. The *liquid* theme is one sheet of molten silver
+folded by a flowing noise field, lit by a dark studio so the troughs go black. *Mercury* traces
+ribbons along the same kind of field, with droplets and a rippled black pool that mirrors them.
 Rendering uses every CPU core for a few seconds, once per screen and layout. The result is
 cached in a `cache` folder next to the settings, so it costs nothing while running.
 
@@ -136,7 +137,7 @@ Other options:
 ```
 idleframe --snapshot <dir> [--monitors 2560x1440,1080x1920] [--seconds 10]
 idleframe --config <file>
-idleframe --theme ridge|lunar|starfield|mono|sigil|thorn|seraph|nova|liquid
+idleframe --theme ridge|lunar|starfield|mono|sigil|thorn|seraph|nova|liquid|mercury
 idleframe --settings
 idleframe --autostart on|off
 idleframe --help

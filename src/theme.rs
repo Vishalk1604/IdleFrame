@@ -5,7 +5,7 @@ use crate::art::{self, gray, Rng};
 use crate::canvas::{Canvas, Rect};
 use crate::layout::{at, nudge, Anchor, MonitorLayout, Place, Widget as W, X, Y};
 
-pub const THEMES: [(&str, &str); 9] = [
+pub const THEMES: [(&str, &str); 10] = [
     ("ridge", "Ridge — mountains at night"),
     ("lunar", "Lunar — tonight's moon"),
     ("starfield", "Starfield — constellations"),
@@ -14,7 +14,8 @@ pub const THEMES: [(&str, &str); 9] = [
     ("thorn", "Thorn — barbed vines"),
     ("seraph", "Seraph — blade wings"),
     ("nova", "Nova — needle star"),
-    ("liquid", "Liquid — flowing silver"),
+    ("liquid", "Liquid — molten silver"),
+    ("mercury", "Mercury — silver ribbons"),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -28,6 +29,7 @@ pub enum Scene {
     Seraph,
     Nova,
     Liquid,
+    Mercury,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -79,7 +81,7 @@ pub struct Theme {
 impl Theme {
     /// Cybersigilism themes add needle tips to the tiles.
     pub fn sigil(&self) -> bool {
-        matches!(self.scene, Scene::Sigil | Scene::Thorn | Scene::Seraph | Scene::Nova | Scene::Liquid)
+        matches!(self.scene, Scene::Sigil | Scene::Thorn | Scene::Seraph | Scene::Nova | Scene::Liquid | Scene::Mercury)
     }
 }
 
@@ -259,7 +261,8 @@ pub fn get(name: &str) -> Theme {
         "thorn" | "thorns" => inked("thorn", Scene::Thorn, THORN),
         "seraph" | "wings" => inked("seraph", Scene::Seraph, SERAPH),
         "nova" => inked("nova", Scene::Nova, NOVA),
-        "liquid" | "mercury" | "silver" => inked("liquid", Scene::Liquid, LIQUID),
+        "liquid" | "silver" | "molten" => inked("liquid", Scene::Liquid, LIQUID),
+        "mercury" | "ribbons" => inked("mercury", Scene::Mercury, LIQUID),
         _ => Theme { name: "ridge", skin: Skin::Loose, places: RIDGE, scene: Scene::Ridge, pal: base_palette(), anchor: Anchor::TopLeft, anchor_portrait: Anchor::TopLeft, card: CardArt::Planet },
     }
 }
@@ -277,13 +280,13 @@ pub fn accent_color(name: &str) -> u32 {
 }
 
 /// Bump when the ray-traced art changes, so old cached renders are dropped.
-const ART_VERSION: u32 = 1;
+const ART_VERSION: u32 = 2;
 
 /// Paint the scene. `moon_age` is the real lunar phase (0..1).
 /// The ray-traced scenes take seconds, so they come from the disk cache when
 /// this screen, theme and layout were rendered before.
 pub fn draw_scene(t: &Theme, cv: &mut Canvas, l: &MonitorLayout, moon_age: f32) {
-    let traced = matches!(t.scene, Scene::Sigil | Scene::Thorn | Scene::Seraph | Scene::Nova | Scene::Liquid);
+    let traced = matches!(t.scene, Scene::Sigil | Scene::Thorn | Scene::Seraph | Scene::Nova | Scene::Liquid | Scene::Mercury);
     if !traced || l.w * l.h < 640 * 360 {
         return paint_scene(t, cv, l, moon_age);
     }
@@ -382,7 +385,8 @@ fn paint_scene(t: &Theme, cv: &mut Canvas, l: &MonitorLayout, moon_age: f32) {
             look.glints = glints;
             m.render(cv, look);
         }
-        Scene::Liquid => crate::liquid::draw(cv, l, seed),
+        Scene::Liquid => crate::liquid::sheet(cv, l, seed),
+        Scene::Mercury => crate::liquid::draw(cv, l, seed),
         Scene::Thorn => {
             art::sky(cv, full, 3.0, 8.0, seed);
             art::stars(cv, full, 0.12, seed as u64, None);

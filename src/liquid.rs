@@ -351,3 +351,124 @@ fn pool(cv: &mut Canvas, yh: usize, seed: u32) {
         cv.px[i] = rt::add(cv.px[i], 14.0, 14.0, 15.0);
     }
 }
+
+/// Molten silver as one sheet over the whole screen: deep folds flowing
+/// across it, lit by a dark studio so the troughs go black and only the
+/// crests and slopes catch the lights. The surface goes still and dark
+/// behind the stats.
+pub fn sheet(cv: &mut Canvas, l: &crate::layout::MonitorLayout, seed: u32) {
+    let (w, h) = (l.w as usize, l.h as usize);
+    let hf = l.h as f32;
+    let a = crate::art::Rng::new(seed as u64 ^ 0x5e7).range(0.25, 0.9) * if seed & 2 == 0 { 1.0 } else { -1.0 };
+    let flow = Flow { seed: seed ^ 0x1100, k: 1.0, dir: (a.cos(), a.sin()) };
+    let unit = 1.0 / hf * 0.75;
+    // folds per unit of field, and their height in pixels
+    let folds = 2.8f32;
+    let amp = hf * 0.07;
+    // a dark studio with broad, soft lights, so the folds shade in long
+    // smooth gradients instead of hard reflections
+    let lights = [
+        (v3(-0.45, -0.75, 0.5).norm(), 70.0f32, 5.0f32),
+        (v3(-0.45, -0.75, 0.5).norm(), 9.0, 0.45),
+        (v3(0.75, -0.3, 0.6).norm(), 30.0, 1.6),
+        (v3(0.1, 0.85, 0.5).norm(), 12.0, 0.12),
+        (v3(-0.2, -0.5, 0.85).norm(), 2.5, 0.07),
+    ];
+    let env = |r: V3| -> V3 {
+        let mut l = 0.004;
+        for (d, sharp, power) in lights {
+            l += power * r.dot(d).max(0.0).powf(sharp);
+        }
+        // a thin bright line where the lights meet the horizon
+        l += 0.35 * (-(r.z.abs()) / 0.04).exp() * (-r.y).max(0.0);
+        v3(l, l, l)
+    };
+    let pad = 18.0 * l.u;
+    let feather = 200.0 * l.u;
+    let keep: Vec<Rect> = l.widgets.iter().map(|(_, r)| *r).collect();
+    let calm = |x: f32, y: f32| -> f32 {
+        let mut m = 1.0f32;
+        for r in &keep {
+            let dx = (r.x as f32 - x).max(x - r.right() as f32).max(0.0);
+            let dy = (r.y as f32 - y).max(y - r.bottom() as f32).max(0.0);
+            m = m.min(smooth(-pad, pad + feather, dx.hypot(dy)));
+        }
+        m
+    };
+    const SS: [(f32, f32); 4] = [(0.375, 0.125), (0.875, 0.375), (0.125, 0.625), (0.625, 0.875)];
+    let mut out = vec![(0u32, 0.0f32); w * h];
+    rt::par_rows(&mut out, w, |row0, rows| {
+        let nrows = rows.len() / w;
+        let gw = 2 * w + 3;
+        let gh = 2 * nrows + 3;
+        let mut fld = vec![0.0f32; gw * gh];
+        for gy in 0..gh {
+            let py = row0 as f32 + (gy as f32 - 1.0) * 0.5;
+            for gx in 0..gw {
+                let px = (gx as f32 - 1.0) * 0.5;
+                fld[gy * gw + gx] = flow.at(px * unit, py * unit);
+            }
+        }
+        let look = |x: f32, y: f32| -> (f32, f32, f32) {
+            let fx = (x * 2.0 + 1.0).clamp(0.0, (gw - 2) as f32);
+            let fy = ((y - row0 as f32) * 2.0 + 1.0).clamp(0.0, (gh - 2) as f32);
+            let (ix, iy) = (fx as usize, fy as usize);
+            let (tx, ty) = (fx - ix as f32, fy - iy as f32);
+            let a = fld[iy * gw + ix];
+            let b = fld[iy * gw + ix + 1];
+            let c = fld[(iy + 1) * gw + ix];
+            let d = fld[(iy + 1) * gw + ix + 1];
+            let v = a + (b - a) * tx + (c - a) * ty + (a - b - c + d) * tx * ty;
+            let gx = ((b - a) + (a - b - c + d) * ty) * 2.0;
+            let gy = ((c - a) + (a - b - c + d) * tx) * 2.0;
+            (v, gx, gy)
+        };
+        for j in 0..nrows {
+            let y = (row0 + j) as f32;
+            for i in 0..w {
+                let x = i as f32;
+                let m = calm(x, y);
+                // the folds grow and settle across the sheet
+                let swell = 0.45 + 0.8 * (fbm(x * unit * 1.3 + 17.0, y * unit * 1.3, seed ^ 0x2b, 2) + 0.5).clamp(0.0, 1.0);
+                let am = amp * swell * (0.08 + 0.92 * m);
+                let (mut sum, mut raw) = (v3(0.0, 0.0, 0.0), 0.0f32);
+                for (sx, sy) in SS {
+                    let (v, gx, gy) = look(x + sx, y + sy);
+                    // height = am * sin(2 pi folds v); its slope per pixel
+                    let ph = v * folds * std::f32::consts::TAU;
+                    let k = am * folds * std::f32::consts::TAU * ph.cos();
+                    let n = v3(-k * gx, -k * gy, 1.0).norm();
+                    let r = v3(2.0 * n.z * n.x, 2.0 * n.z * n.y, 2.0 * n.z * n.z - 1.0);
+                    let f = rt::silver(n.z);
+                    let e = env(r);
+                    // the troughs sit in their own shadow
+                    let depth = 0.5 + 0.5 * ph.sin();
+                    // and the sheet goes dark and still behind the stats
+                    let ao = (0.12 + 0.88 * depth.powf(0.9)) * (0.3 + 0.7 * m);
+                    let c = v3(e.x * f.x * ao, e.y * f.y * ao, e.z * f.z * ao);
+                    sum = sum.add(rt::aces(c, 1.3));
+                    raw += 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z;
+                }
+                rows[j * w + i] = (rt::gamma(sum.mul(0.25)), (raw / 4.0 - 1.4).max(0.0));
+            }
+        }
+    });
+    for (p, o) in cv.px.iter_mut().zip(&out) {
+        *p = o.0;
+    }
+    let hot: Vec<f32> = out.iter().map(|p| p.1).collect();
+    drop(out);
+    let fs = 4usize;
+    let (mut bl, bw, bh) = rt::shrink(&hot, w, h, fs);
+    drop(hot);
+    rt::blur(&mut bl, bw, bh, ((hf * 0.012) / fs as f32).round().max(2.0) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let g = rt::sample(&bl, bw, bh, fs, x as f32, y as f32) * 60.0;
+            if g > 0.4 {
+                let i = y * w + x;
+                cv.px[i] = rt::add(cv.px[i], g, g, g);
+            }
+        }
+    }
+}

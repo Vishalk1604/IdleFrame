@@ -5,14 +5,16 @@
 * **Linux (X11):** `idleframe-linux-x86_64.tar.gz`. Compiled and render-tested in CI, not yet
   tried on a real desktop.
 
-## What's new in 0.4.0
+## What's new in 0.4.1
 
 * The chrome themes are now ray traced: real 3D silver tubes with smooth antialiased edges,
   rounded joins where branches meet, Fresnel reflections, ambient occlusion and studio lighting.
-* New **liquid** theme: flowing liquid silver over the whole screen on deep black, with droplets
-  and a rippled black pool reflecting it. The stats stand in a row on the pool.
+* New **liquid** theme: a full-screen sheet of dark molten silver, deep black in the folds and
+  glossy on the crests. The surface goes still and dark behind the stats.
+* New **mercury** theme: silver ribbons and droplets on deep black, standing in a rippled black
+  pool that mirrors them, with the stats in a row on the pool.
 * Ray-traced scenes render once on all CPU cores and are cached, so later starts are instant.
-* The settings window shows the themes in two rows of five.
+* The settings window shows the ten themes in two rows of five.
 
 ## 0.3.0
 

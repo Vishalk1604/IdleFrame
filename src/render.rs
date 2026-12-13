@@ -351,7 +351,7 @@ impl Screen {
             chrome.render(cv, look);
         }
         if t.skin == Skin::Chrome {
-            if !matches!(t.scene, Scene::Thorn | Scene::Liquid) {
+            if !matches!(t.scene, Scene::Thorn | Scene::Liquid | Scene::Mercury) {
                 // the axis everything mirrors about
                 // broken wherever a widget sits on it
                 let x = l.w / 2;
