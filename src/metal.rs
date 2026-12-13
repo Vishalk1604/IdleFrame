@@ -366,13 +366,25 @@ impl Metal {
     pub fn mesh_ply(&self, longside: f32, voxel: f32) -> (Vec<u8>, (f32, f32, f32, f32)) {
         let (bx0, by0, bx1, by1) = self.bounds();
         let k = longside / (bx1 - bx0).max(by1 - by0);
+        let (w, h) = ((bx1 - bx0) * k, (by1 - by0) * k);
+        let ply = self.mesh_at(k, -bx0 * k, -by0 * k, w, h, longside, voxel);
+        (ply, (bx0, by0, w, h))
+    }
+
+    /// The same, for a piece already laid out in pixels on a `w`×`h` frame
+    /// (anything outside the frame is cut off). `size` sets how big the
+    /// fillets are, as for a single piece that size.
+    pub fn mesh_frame(&self, w: f32, h: f32, size: f32, voxel: f32) -> Vec<u8> {
+        self.mesh_at(1.0, 0.0, 0.0, w, h, size, voxel)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn mesh_at(&self, k: f32, dx: f32, dy: f32, w: f32, h: f32, size: f32, voxel: f32) -> Vec<u8> {
         // nearly flat, so strokes that meet really touch and fuse
         let mut m = Metal { strokes: self.strokes.iter().map(|s| Stroke { pts: s.pts.clone(), z: s.z * 0.15 }).collect(), hairs: vec![] };
-        m.place(k, -bx0 * k, -by0 * k);
-        let size = longside;
+        m.place(k, dx, dy);
         let scene = Scene::build(&m, size);
         let pad = 4.0 * voxel;
-        let (w, h) = ((bx1 - bx0) * k, (by1 - by0) * k);
         let nx = ((w + 2.0 * pad) / voxel).ceil() as usize + 1;
         let ny = ((h + 2.0 * pad) / voxel).ceil() as usize + 1;
         let zr = scene.zmax + pad;
@@ -489,7 +501,28 @@ impl Metal {
                 out.extend_from_slice(&(*c as i32).to_le_bytes());
             }
         }
-        (out, (0.0, 0.0, w, h))
+        out
+    }
+
+    /// Turn by `a` radians about the origin.
+    pub fn rotate(&mut self, a: f32) {
+        let (c, s) = (a.cos(), a.sin());
+        let t = |p: P| (p.0 * c - p.1 * s, p.0 * s + p.1 * c);
+        for st in &mut self.strokes {
+            for p in &mut st.pts {
+                p.0 = t(p.0);
+            }
+        }
+        for h in &mut self.hairs {
+            h.a = t(h.a);
+            h.b = t(h.b);
+        }
+    }
+
+    /// Add another piece's strokes and hairlines to this one.
+    pub fn append(&mut self, mut other: Metal) {
+        self.strokes.append(&mut other.strokes);
+        self.hairs.append(&mut other.hairs);
     }
 
     /// Scale by `k` about the origin, then move by (dx, dy).

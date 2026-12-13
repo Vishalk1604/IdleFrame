@@ -478,6 +478,21 @@ fn main() {
             let _ = std::fs::write(dir.join(format!("{name}.ply")), &ply);
             println!("{} {}x{} mesh {} MB in {} ms", p.display(), w, h, ply.len() / 1_000_000, t0.elapsed().as_millis());
         }
+        if let Some(kinds) = arg_value(&args, "--spread") {
+            // full-screen chrome spreads, 3840 px square
+            let n = 3840.0;
+            for (kind, name) in [(0, "sigil"), (1, "seraph"), (2, "nova")] {
+                if !kinds.split(',').any(|k| k == name) {
+                    continue;
+                }
+                let t0 = std::time::Instant::now();
+                let m = sigil::spread(kind, n, seed as u64);
+                let ply = m.mesh_frame(n, n, 900.0, 1.0);
+                let _ = std::fs::write(dir.join(format!("{name}-spread.ply")), &ply);
+                println!("{name}-spread {} MB in {} ms", ply.len() / 1_000_000, t0.elapsed().as_millis());
+            }
+            return;
+        }
         for (name, sheet) in [("liquid", true), ("mercury", false)] {
             let n = 4096;
             let (hm, amp) = liquid::heightmap(sheet, n, 1920u32.wrapping_mul(31) ^ 1080u32.wrapping_mul(17));

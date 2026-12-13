@@ -5,7 +5,19 @@
 * **Linux (X11):** `idleframe-linux-x86_64.tar.gz`. Compiled and render-tested in CI, not yet
   tried on a real desktop.
 
-## What's new in 0.5.1
+## What's new in 0.6.0
+
+* **Sigil, seraph and nova are redrawn for the whole screen.** Instead of one bright piece in the
+  middle, each spreads ornate chrome over the full screen: gothic crosses with spines, beads,
+  thorned rings and fleur or trefoil ends, small sigils, thorn vines and stars. Each theme has
+  its own arrangement, and all of it is darker than before.
+* **Script and etched angels.** Behind the chrome is a near-black page of faint handwriting shaped
+  like Arabic calligraphy (drawn by IdleFrame, it spells nothing). Seraph and nova also have an
+  angel by Gustave Doré etched into the dark: public-domain engravings from Wikimedia Commons.
+* All of it is path traced on an RTX GPU and built in, as before; clean 3840 x 3840 copies are in
+  `Pictures\IdleFrame`.
+
+## 0.5.1
 
 * **Liquid is sharp everywhere.** The sheet is re-rendered as a true mirror lit by narrow strip
   lights, without the wide flat swells that reflected the lights as soft, out-of-focus patches.

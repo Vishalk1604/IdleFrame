@@ -4,5 +4,6 @@
 /art-src/*.ply
 /art-src/*.json
 /art-src/*.png
+/art-src/*.jpg
 /art-src/*.log
 /art-src/dims.txt

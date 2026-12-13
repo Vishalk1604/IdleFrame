@@ -280,7 +280,7 @@ pub fn accent_color(name: &str) -> u32 {
 }
 
 /// Bump when the ray-traced art changes, so old cached renders are dropped.
-const ART_VERSION: u32 = 5;
+const ART_VERSION: u32 = 6;
 
 /// Paint the scene. `moon_age` is the real lunar phase (0..1).
 /// The ray-traced scenes take seconds, so they come from the disk cache when
@@ -412,19 +412,14 @@ fn paint_scene(t: &Theme, cv: &mut Canvas, l: &MonitorLayout, moon_age: f32) {
             art::constellations(cv, full, seed as u64 ^ 0x55, 4, 0x2a2a2a);
         }
         Scene::Sigil | Scene::Seraph | Scene::Nova => {
-            art::sky(cv, full, 3.0, 9.0, seed);
-            art::stars(cv, full, 0.16, seed as u64, None);
-            // the piece's shape decides where it fits; the picture is the
-            // path-traced render of that same piece
-            let ps = 1920u32.wrapping_mul(31) ^ 1080u32.wrapping_mul(17);
-            let (mut m, name, pref, cap, glints) = match t.scene {
-                Scene::Sigil => (crate::sigil::crest(ps as u64), "sigil.png", (0.5, 0.56), 0.80, 4),
-                Scene::Seraph => (crate::sigil::wings(ps as u64), "seraph.png", (0.5, 0.46), 0.70, 5),
-                _ => (crate::sigil::nova(ps as u64), "nova.png", (0.5, 0.52), 0.80, 5),
-            };
-            fit_art(&mut m, l, pref, cap);
-            let (x0, y0, x1, y1) = m.bounds();
-            crate::plates::piece(cv, name, (x0, y0, x1 - x0, y1 - y0), glints, seed as u64);
+            // a full-screen spread of chrome crosses, sigils and thorns over
+            // faint script, path traced offline (see art-src/)
+            crate::plates::plate(cv, match t.scene {
+                Scene::Sigil => "sigil.jpg",
+                Scene::Seraph => "seraph.jpg",
+                _ => "nova.jpg",
+            });
+            crate::plates::calm(cv, l, 0.88);
         }
         Scene::Liquid | Scene::Mercury => {
             crate::plates::plate(cv, if t.scene == Scene::Liquid { "liquid.jpg" } else { "mercury.jpg" });
@@ -473,47 +468,6 @@ fn paint_scene(t: &Theme, cv: &mut Canvas, l: &MonitorLayout, moon_age: f32) {
             }
         }
     }
-}
-
-/// Scale and move a piece built around (0, 0) into the biggest clear space
-/// the widgets leave, preferring the spot `pref` (fractions of the screen).
-/// `cap` limits its height to that fraction of the screen.
-fn fit_art(m: &mut crate::metal::Metal, l: &MonitorLayout, pref: (f32, f32), cap: f32) {
-    let (bx0, by0, bx1, by1) = m.bounds();
-    let (w, h) = (l.w as f32, l.h as f32);
-    let edge = w.min(h) * 0.03;
-    let pad = 28.0 * l.u;
-    let kcap = (h * cap / (by1 - by0)).min(w * 0.62 / (bx1 - bx0));
-    let room = |cx: f32, cy: f32| -> f32 {
-        // largest scale that keeps the box on screen and clear of every widget
-        let mut k = kcap
-            .min((cx - edge) / -bx0)
-            .min((w - edge - cx) / bx1)
-            .min((cy - edge) / -by0)
-            .min((h - edge - cy) / by1);
-        for (_, r) in &l.widgets {
-            let (rx0, ry0, rx1, ry1) = (r.x as f32 - pad, r.y as f32 - pad, r.right() as f32 + pad, r.bottom() as f32 + pad);
-            let kx = if rx1 < cx { (cx - rx1) / -bx0 } else if rx0 > cx { (rx0 - cx) / bx1 } else { 0.0 };
-            let ky = if ry1 < cy { (cy - ry1) / -by0 } else if ry0 > cy { (ry0 - cy) / by1 } else { 0.0 };
-            k = k.min(kx.max(ky));
-        }
-        k.max(0.0)
-    };
-    let mut best = (f32::MIN, pref.0 * w, pref.1 * h, 0.0);
-    for i in 0..=24 {
-        for j in 0..=16 {
-            let (fx, fy) = (0.1 + 0.8 * i as f32 / 24.0, 0.15 + 0.7 * j as f32 / 16.0);
-            let (cx, cy) = (fx * w, fy * h);
-            let k = room(cx, cy);
-            let d = (fx - pref.0).hypot(fy - pref.1);
-            let score = k * (1.0 - 0.35 * d);
-            if score > best.0 {
-                best = (score, cx, cy, k);
-            }
-        }
-    }
-    let k = best.3.max(kcap * 0.3);
-    m.place(k, best.1, best.2);
 }
 
 /// Where the lunar theme's moon sits: opposite the widgets.

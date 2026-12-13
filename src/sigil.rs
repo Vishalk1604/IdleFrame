@@ -22,6 +22,8 @@ pub enum Taper {
     Spindle,
     /// Needle at both ends, fullest a third of the way along (a thorn).
     Thorn,
+    /// Even width, closing quickly at both ends (a cross's arm).
+    Bar,
 }
 
 impl Taper {
@@ -29,6 +31,7 @@ impl Taper {
         match self {
             Taper::Blade => (1.0 - t).powf(1.1) * (t * 14.0).min(1.0).max(0.55),
             Taper::Spindle => (std::f32::consts::PI * t).sin().max(0.0).powf(0.75),
+            Taper::Bar => (std::f32::consts::PI * t).sin().max(0.0).powf(0.12),
             Taper::Thorn => {
                 if t < 0.3 {
                     (t / 0.3).powf(0.6)
@@ -163,9 +166,13 @@ fn crest_into(m: &mut Metal, seed: u64, s: f32, cy: f32) {
 
 /// Barbed vine along a curve, thorns alternating sides.
 fn vine(m: &mut Metal, r: &mut Rng, k: [P; 4], width: f32, size: f32, z: f32) {
+    vine_n(m, r, k, width, size, z, 12);
+}
+
+fn vine_n(m: &mut Metal, r: &mut Rng, k: [P; 4], width: f32, size: f32, z: f32, n: usize) {
     blade(m, k[0], k[1], k[2], k[3], width, Taper::Spindle, z);
-    for i in 1..12 {
-        let t = i as f32 / 12.5 + r.range(-0.02, 0.02);
+    for i in 1..n {
+        let t = i as f32 / (n as f32 + 0.5) + r.range(-0.02, 0.02) * (12.0 / n as f32);
         let (p, (tx, ty)) = along(k[0], k[1], k[2], k[3], t);
         let side = if i % 2 == 0 { 1.0 } else { -1.0 };
         let (nx, ny) = (-ty * side, tx * side);
@@ -298,4 +305,186 @@ pub fn bracket(m: &mut Metal, x: f32, y: f32, len: f32, dir: (f32, f32)) {
     needle(m, (x, y), (x, y - dir.1 * len * 0.6), w, Taper::Blade, 0.0);
     let p = (x + dir.0 * len * 0.05, y + dir.1 * len * 0.05);
     blade(m, p, (p.0 + dir.0 * len * 0.25, p.1 + dir.1 * len * 0.05), (p.0 + dir.0 * len * 0.45, p.1 + dir.1 * len * 0.25), (p.0 + dir.0 * len * 0.5, p.1 + dir.1 * len * 0.55), w * 0.8, Taper::Blade, w * 0.1);
+}
+
+/// A ring of chrome.
+fn ring(m: &mut Metal, cx: f32, cy: f32, r: f32, width: f32, z: f32) {
+    const N: usize = 72;
+    let pts: Vec<(P, f32)> = (0..=N)
+        .map(|i| {
+            let a = i as f32 / N as f32 * std::f32::consts::TAU;
+            ((cx + r * a.cos(), cy + r * a.sin()), width * 0.5)
+        })
+        .collect();
+    m.stroke(&pts, z);
+}
+
+/// The end of one arm of a gothic cross, pointing along `dir` from `p`:
+/// a spike with scrolls curling back either side, or a trefoil of rings.
+fn terminal(m: &mut Metal, r: &mut Rng, p: P, dir: P, s: f32, style: u32, z: f32) {
+    let (dx, dy) = dir;
+    let (nx, ny) = (-dy, dx);
+    let at = |f: f32, g: f32| (p.0 + dx * f * s + nx * g * s, p.1 + dy * f * s + ny * g * s);
+    match style {
+        0 => {
+            // fleur: a spike and two curling scrolls
+            needle(m, at(-0.05, 0.0), at(0.42, 0.0), s * 0.11, Taper::Blade, z + s * 0.01);
+            for side in [-1.0f32, 1.0] {
+                blade(m, at(-0.02, 0.0), at(0.12, side * 0.2), at(0.3, side * 0.26), at(0.22, side * 0.08), s * 0.07, Taper::Blade, z);
+                blade(m, at(0.16, side * 0.13), at(0.06, side * 0.3), at(-0.12, side * 0.24), at(-0.1, side * 0.12), s * 0.045, Taper::Blade, z);
+            }
+            spark(m, at(0.5, 0.0).0, at(0.5, 0.0).1, s * 0.05, s * 0.05, z + s * 0.02);
+        }
+        1 => {
+            // trefoil: three rings, a bead and a point
+            for (f, g) in [(0.2, 0.0), (0.08, -0.13), (0.08, 0.13)] {
+                let c = at(f, g);
+                ring(m, c.0, c.1, s * 0.085, s * 0.035, z);
+            }
+            needle(m, at(0.25, 0.0), at(0.5, 0.0), s * 0.06, Taper::Blade, z);
+        }
+        _ => {
+            // flared spikes, like thorns
+            needle(m, at(-0.05, 0.0), at(0.55, 0.0), s * 0.13, Taper::Blade, z + s * 0.01);
+            for side in [-1.0f32, 1.0] {
+                let l = r.range(0.25, 0.35);
+                blade(m, at(0.0, 0.0), at(0.1, side * 0.1), at(0.2, side * 0.2), at(l, side * 0.3), s * 0.06, Taper::Blade, z);
+            }
+        }
+    }
+}
+
+/// An ornate gothic cross, about 2 tall around (0, 0): flared and scrolled
+/// arms, a thorned ring round the crossing, filigree along the shaft.
+pub fn gothic_cross(seed: u64) -> Metal {
+    let mut m = Metal::new();
+    let mut r = Rng::new(seed ^ 0xC2055);
+    let w = r.range(0.085, 0.12);
+    let cy = -0.38;
+    let arm = r.range(0.55, 0.72);
+    let style = (seed % 3) as u32;
+    // shaft and crossbar, with a thin inlay along each
+    needle(&mut m, (0.0, -0.95), (0.0, 1.0), w, Taper::Bar, 0.0);
+    needle(&mut m, (-arm, cy), (arm, cy), w, Taper::Bar, 0.0);
+    // spines all along the arms, leaning outwards, and beads between them
+    let arms: [(P, P); 4] = [((0.0, cy), (0.0, -0.95)), ((0.0, cy), (0.0, 1.0)), ((0.0, cy), (-arm, cy)), ((0.0, cy), (arm, cy))];
+    for (a, b) in arms {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let len = dx.hypot(dy);
+        let (tx, ty) = (dx / len, dy / len);
+        let (nx, ny) = (-ty, tx);
+        let steps = (len / 0.09) as usize;
+        for i in 2..steps {
+            let f = i as f32 / steps as f32;
+            let p = (a.0 + dx * f, a.1 + dy * f);
+            if i % 4 == 0 {
+                ring(&mut m, p.0, p.1, w * 0.62, w * 0.22, w * 0.05);
+                continue;
+            }
+            let l = w * r.range(0.9, 1.6) * if i % 2 == 0 { 1.0 } else { 0.7 };
+            for side in [-1.0f32, 1.0] {
+                let (sx, sy) = (nx * side, ny * side);
+                let root = (p.0 + sx * w * 0.35, p.1 + sy * w * 0.35);
+                let tip = (root.0 + sx * l + tx * l * 0.7, root.1 + sy * l + ty * l * 0.7);
+                blade(&mut m, root, (root.0 + sx * l * 0.5, root.1 + sy * l * 0.5), (tip.0 - tx * l * 0.2, tip.1 - ty * l * 0.2), tip, w * 0.32, Taper::Blade, 0.0);
+            }
+        }
+    }
+    // arm ends
+    for (p, d, k) in [((0.0, -0.95), (0.0, -1.0), 0.8), ((0.0, 1.0), (0.0, 1.0), 1.0), ((-arm, cy), (-1.0, 0.0), 0.8), ((arm, cy), (1.0, 0.0), 0.8)] {
+        terminal(&mut m, &mut r, p, d, 0.42 * k, style, w * 0.1);
+    }
+    // the ring round the crossing, with thorns
+    if seed % 4 != 3 {
+        let rr = arm * r.range(0.48, 0.6);
+        ring(&mut m, 0.0, cy, rr, w * 0.38, w * 0.15);
+        ring(&mut m, 0.0, cy, rr * 0.8, w * 0.14, w * 0.2);
+        let n = 12;
+        for i in 0..n {
+            let a = (i as f32 + 0.5) / n as f32 * std::f32::consts::TAU;
+            let (ca, sa) = (a.cos(), a.sin());
+            let p = (ca * rr, cy + sa * rr);
+            let l = rr * 0.28;
+            blade(&mut m, p, (p.0 + ca * l * 0.5, p.1 + sa * l * 0.5), (p.0 + ca * l * 0.9 - sa * l * 0.2, p.1 + sa * l * 0.9 + ca * l * 0.2), (p.0 + ca * l - sa * l * 0.45, p.1 + sa * l + ca * l * 0.45), w * 0.3, Taper::Blade, w * 0.1);
+        }
+    }
+    // filigree: mirrored scrolls hugging the lower shaft
+    let mut y = cy + 0.35;
+    while y < 0.75 {
+        let s = r.range(0.14, 0.2);
+        pair(&mut m, (0.0, y), (s * 0.9, y + s * 0.05), (s * 1.1, y + s * 0.8), (s * 0.35, y + s * 0.6), w * 0.32, Taper::Blade, w * 0.05);
+        pair(&mut m, (s * 0.35, y + s * 0.6), (s * 0.1, y + s * 0.45), (s * 0.15, y + s * 0.3), (s * 0.35, y + s * 0.35), w * 0.2, Taper::Blade, w * 0.05);
+        y += s * 1.25;
+    }
+    // thorns down the upper shaft and arms
+    for i in 0..3 {
+        let t = 0.2 + 0.2 * i as f32;
+        let yy = cy - 0.12 - t * 0.5;
+        pair(&mut m, (w * 0.3, yy), (w * 1.2, yy - 0.02), (w * 1.8, yy - 0.06), (w * 2.3, yy - 0.14), w * 0.3, Taper::Blade, 0.0);
+    }
+    // a set stone at the crossing
+    ring(&mut m, 0.0, cy, w * 1.05, w * 0.3, w * 0.2);
+    spark(&mut m, 0.0, cy, w * 0.55, w * 0.85, w * 0.35);
+    m
+}
+
+/// A full-screen spread of chrome for the offline renders, laid out in
+/// pixels on an `n`×`n` square (the app shows the middle of it, cut to the
+/// screen's shape): gothic crosses of many sizes, small sigils, thorn vines
+/// and stars, spread over the whole frame rather than one centrepiece.
+/// `kind`: 0 sigil, 1 seraph, 2 nova.
+pub fn spread(kind: u32, n: f32, seed: u64) -> Metal {
+    let mut out = Metal::new();
+    let mut r = Rng::new(seed ^ 0x5B4EAD ^ kind as u64 * 0x9E37);
+    let base = n / 3840.0;
+    // (x, y, height in px of a 3840 frame, which piece). The middle 56 % of
+    // the square is what every screen shape sees, so the big pieces sit there,
+    // off centre; smaller ones gather round them and thin out to the edges.
+    let mut spots: Vec<(f32, f32, f32, u32)> = vec![
+        (0.3, 0.44, 1650.0, 0),
+        (0.72, 0.58, 1250.0, if kind == 0 { 0 } else { 2 }),
+        (0.52, 0.3, 700.0, 1),
+        (0.14, 0.7, 640.0, 0),
+        (0.86, 0.3, 720.0, 1),
+        (0.5, 0.74, 560.0, 0),
+    ];
+    for _ in 0..16 {
+        let (x, y) = (r.range(0.04, 0.96), r.range(0.04, 0.96));
+        spots.push((x, y, r.range(170.0, 380.0), if r.f() < 0.75 { 0 } else { 1 }));
+    }
+    for (k, &(x, y, h, what)) in spots.iter().enumerate() {
+        // each theme its own arrangement
+        let (x, y) = match kind {
+            1 => (1.0 - x, y),
+            2 => (x, 1.0 - y),
+            _ => (x, y),
+        };
+        let sd = seed + k as u64 * 31 + kind as u64 * 1009;
+        let mut m = match (what, kind) {
+            (2, 1) => wings(sd),
+            (2, 2) => nova(sd),
+            (1, _) => crest(sd),
+            _ => gothic_cross(sd),
+        };
+        let tilt = if k < 2 { r.range(-0.12, 0.12) } else { r.range(-0.35, 0.35) };
+        m.rotate(tilt);
+        let (_, y0, _, y1) = m.bounds();
+        m.place(base * h / (y1 - y0), x * n, y * n);
+        out.append(m);
+    }
+    // thorn vines winding between the pieces
+    for i in 0..4 {
+        let y0 = r.range(0.15, 0.85) * n;
+        let y1 = r.range(0.15, 0.85) * n;
+        let lr = i % 2 == 0;
+        let (xa, xd) = if lr { (-0.05 * n, 1.05 * n) } else { (1.05 * n, -0.05 * n) };
+        let k = [(xa, y0), (n * r.range(0.2, 0.45), y0 + r.range(-0.45, 0.45) * n), (n * r.range(0.55, 0.8), y1 + r.range(-0.45, 0.45) * n), (xd, y1)];
+        let wv = base * r.range(10.0, 17.0);
+        vine_n(&mut out, &mut r, k, wv * 0.8, base * 60.0, 0.0, 34);
+    }
+    for _ in 0..30 {
+        let s = base * r.range(16.0, 46.0);
+        spark(&mut out, r.range(0.0, n), r.range(0.0, n), s * 0.45, s, s * 0.1);
+    }
+    out
 }

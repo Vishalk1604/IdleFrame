@@ -18,9 +18,9 @@ macro_rules! art {
 }
 
 pub const FILES: [(&str, &[u8]); 7] = [
-    art!("sigil.png"),
-    art!("seraph.png"),
-    art!("nova.png"),
+    art!("sigil.jpg"),
+    art!("seraph.jpg"),
+    art!("nova.jpg"),
     art!("thorn-left.png"),
     art!("thorn-right.png"),
     art!("liquid.jpg"),
@@ -68,17 +68,20 @@ pub fn export_clean() {
     }
     for (name, data) in FILES {
         let p = dir.join(name);
-        if !p.exists() {
+        // write it if missing or from an older version of the art
+        if std::fs::metadata(&p).map(|m| m.len() != data.len() as u64).unwrap_or(true) {
             let _ = std::fs::write(p, data);
         }
     }
     let readme = dir.join("README.txt");
-    if !readme.exists() {
+    {
         let _ = std::fs::write(
             readme,
             "IdleFrame's theme art, path traced in Blender Cycles. Full quality, nothing blurred or\r\n\
-             darkened: the chrome pieces are PNGs with transparent backgrounds, the liquid plates are\r\n\
-             3840 x 3840 JPEGs. Use them however you like.\r\n",
+             darkened: sigil, seraph, nova, liquid and mercury are 3840 x 3840 pictures (a screen shows\r\n\
+             the middle of them); the thorn vines are PNGs with transparent backgrounds.\r\n\r\n\
+             The etched angels behind seraph and nova are engravings by Gustave Dore (public domain,\r\n\
+             from Wikimedia Commons): Paradiso, Canto 31 and an illustration for Paradise Lost.\r\n",
         );
     }
 }

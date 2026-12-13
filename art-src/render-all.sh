@@ -7,10 +7,16 @@ ROOT="$(pwd)"
 EXE="${IDLEFRAME:-$ROOT/target/release/idleframe.exe}"
 "$EXE" --dump-art art-src --long 2400 > art-src/dims.txt
 mkdir -p assets/art
-grep '\.json' art-src/dims.txt | while read -r json dims rest; do
+grep -E 'thorn-(left|right)\.json' art-src/dims.txt | while read -r json dims rest; do
   name=$(echo "$json" | sed "s/.*[\\\/]//; s/\.json$//")
   w=${dims%x*}; h=${dims#*x}
   "$B" -b --factory-startup -P art-src/chrome.py -- "$ROOT/art-src/$name.ply" "$ROOT/assets/art/$name.png" "$w" "$h" 512
+done
+# the full-screen chrome spreads, over their dark backdrops
+"$EXE" --dump-art art-src --height-only --spread sigil,seraph,nova
+for t in sigil seraph nova; do
+  "$B" -b --factory-startup -P art-src/chrome.py -- "$ROOT/art-src/$t-spread.ply" "$ROOT/art-src/$t-spread.png" 3840 3840 384
+  python art-src/backdrop.py "$t" "art-src/$t-spread.png" "assets/art/$t.jpg"
 done
 lh=$(grep liquid-height art-src/dims.txt | awk '{print $3}')
 mh=$(grep mercury-height art-src/dims.txt | awk '{print $3}')

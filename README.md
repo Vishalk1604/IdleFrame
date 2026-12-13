@@ -31,21 +31,26 @@ Right-clicking the tray icon gives quick access to themes, *Pause updates* and *
 |---|---|
 | **ridge**: mountains at night, survey lines<br>![ridge](docs/theme-ridge.png) | **lunar**: tonight's real moon phase, bearing rays<br>![lunar](docs/theme-lunar.png) |
 | **starfield**: stats joined like a constellation<br>![starfield](docs/theme-starfield.png) | **mono**: a bento block of tiles with cut marks<br>![mono](docs/theme-mono.png) |
-| **sigil**: a chrome crest (cybersigilism)<br>![sigil](docs/theme-sigil.png) | **thorn**: chrome barbed vines<br>![thorn](docs/theme-thorn.png) |
-| **seraph**: chrome blade wings<br>![seraph](docs/theme-seraph.png) | **nova**: chrome needle star<br>![nova](docs/theme-nova.png) |
+| **sigil**: gothic chrome crosses, sigils and thorns over faint script<br>![sigil](docs/theme-sigil.png) | **thorn**: chrome barbed vines<br>![thorn](docs/theme-thorn.png) |
+| **seraph**: chrome crosses and blade wings over an etched choir of angels<br>![seraph](docs/theme-seraph.png) | **nova**: chrome crosses and needle stars over an etched falling angel<br>![nova](docs/theme-nova.png) |
 | **liquid**: a full-screen sheet of dark molten silver<br>![liquid](docs/theme-liquid.png) | **mercury**: silver ribbons standing in a black pool<br>![mercury](docs/theme-mercury.png) |
 
 Each theme places the stats its own way: loose text with hairlines over the art, a rail
 column, tiles, or mirrored columns either side of the art. The chrome and liquid art is
 **path traced** in Blender Cycles on an RTX GPU (OptiX, hundreds of samples a pixel, denoised)
 and built into the program, so your PC never ray traces anything: a theme just scales its
-pictures to the screen. The chrome pieces are exact 3D meshes of IdleFrame's designs, where
-branches flow into each other with small rounded fillets; *liquid* is one folded sheet of dark
-molten silver; *mercury* is silver ribbons and drops standing in still black liquid. The scripts
-that make them are in [`art-src/`](art-src) (`art-src/render-all.sh`).
+pictures to the screen. The chrome is made of exact 3D meshes of IdleFrame's designs, where
+branches flow into each other with small rounded fillets. *Sigil*, *seraph* and *nova* spread
+ornate gothic crosses, small sigils, thorn vines and stars over the whole screen, on a near-black
+page of faint handwriting shaped like Arabic calligraphy (drawn by the script, it spells
+nothing); *seraph* and *nova* also have an angel by Gustave Doré etched into the dark (public
+domain, from Wikimedia Commons; see [`art-src/web/CREDITS.md`](art-src/web/CREDITS.md)).
+*Liquid* is one folded sheet of dark molten silver; *mercury* is silver ribbons and drops
+standing in still black liquid. The scripts that make them are in [`art-src/`](art-src)
+(`art-src/render-all.sh`).
 
-**Use the art anywhere.** Clean, full-quality copies (transparent PNGs for the chrome pieces,
-3840 x 3840 JPEGs for the liquid plates, nothing darkened or blurred) are written to
+**Use the art anywhere.** Clean, full-quality copies (3840 x 3840 pictures for the full-screen
+themes, transparent PNGs for the thorn vines, nothing darkened or blurred) are written to
 `Pictures\IdleFrame`; *Theme art* in the settings window opens that folder. The darkening behind
 the stats is added only on the wallpaper.
 
