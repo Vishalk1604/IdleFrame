@@ -5,7 +5,7 @@ use crate::art::{self, gray, Rng};
 use crate::canvas::{Canvas, Rect};
 use crate::layout::{at, nudge, Anchor, MonitorLayout, Place, Widget as W, X, Y};
 
-pub const THEMES: [(&str, &str); 8] = [
+pub const THEMES: [(&str, &str); 9] = [
     ("ridge", "Ridge — mountains at night"),
     ("lunar", "Lunar — tonight's moon"),
     ("starfield", "Starfield — constellations"),
@@ -14,6 +14,7 @@ pub const THEMES: [(&str, &str); 8] = [
     ("thorn", "Thorn — barbed vines"),
     ("seraph", "Seraph — blade wings"),
     ("nova", "Nova — needle star"),
+    ("liquid", "Liquid — flowing silver"),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -26,6 +27,7 @@ pub enum Scene {
     Thorn,
     Seraph,
     Nova,
+    Liquid,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -77,7 +79,7 @@ pub struct Theme {
 impl Theme {
     /// Cybersigilism themes add needle tips to the tiles.
     pub fn sigil(&self) -> bool {
-        matches!(self.scene, Scene::Sigil | Scene::Thorn | Scene::Seraph | Scene::Nova)
+        matches!(self.scene, Scene::Sigil | Scene::Thorn | Scene::Seraph | Scene::Nova | Scene::Liquid)
     }
 }
 
@@ -182,6 +184,18 @@ const NOVA: &[Place] = &[
     at(W::Card, X::At(0.0, 0.0), Y::At(0.5, 0.5)),
 ];
 
+/// The clock centred over the flow, the stats standing in a row on the
+/// pool's black water.
+const LIQUID: &[Place] = &[
+    at(W::Clock, X::At(0.5, 0.5), Y::At(0.0, 0.0)),
+    at(W::Activity, X::At(0.0, 0.0), Y::At(0.0, 0.0)),
+    at(W::Card, X::At(1.0, 1.0), Y::At(0.0, 0.0)),
+    at(W::Cpu, X::At(0.0, 0.0), Y::At(1.0, 1.0)),
+    nudge(W::Gpu, Right(W::Cpu), With(W::Cpu, 1.0), 24.0, 0.0),
+    nudge(W::System, Right(W::Gpu), With(W::Gpu, 1.0), 24.0, 0.0),
+    at(W::Peaks, X::At(1.0, 1.0), Y::At(1.0, 1.0)),
+];
+
 /// One column down the middle, vines climbing in from both sides.
 const THORN: &[Place] = &[
     at(W::Clock, X::At(0.5, 0.5), Y::At(0.02, 0.0)),
@@ -245,6 +259,7 @@ pub fn get(name: &str) -> Theme {
         "thorn" | "thorns" => inked("thorn", Scene::Thorn, THORN),
         "seraph" | "wings" => inked("seraph", Scene::Seraph, SERAPH),
         "nova" => inked("nova", Scene::Nova, NOVA),
+        "liquid" | "mercury" | "silver" => inked("liquid", Scene::Liquid, LIQUID),
         _ => Theme { name: "ridge", skin: Skin::Loose, places: RIDGE, scene: Scene::Ridge, pal: base_palette(), anchor: Anchor::TopLeft, anchor_portrait: Anchor::TopLeft, card: CardArt::Planet },
     }
 }
@@ -261,8 +276,68 @@ pub fn accent_color(name: &str) -> u32 {
     ACCENTS.iter().find(|a| a.0 == name).unwrap_or(&ACCENTS[0]).2
 }
 
+/// Bump when the ray-traced art changes, so old cached renders are dropped.
+const ART_VERSION: u32 = 1;
+
 /// Paint the scene. `moon_age` is the real lunar phase (0..1).
+/// The ray-traced scenes take seconds, so they come from the disk cache when
+/// this screen, theme and layout were rendered before.
 pub fn draw_scene(t: &Theme, cv: &mut Canvas, l: &MonitorLayout, moon_age: f32) {
+    let traced = matches!(t.scene, Scene::Sigil | Scene::Thorn | Scene::Seraph | Scene::Nova | Scene::Liquid);
+    if !traced || l.w * l.h < 640 * 360 {
+        return paint_scene(t, cv, l, moon_age);
+    }
+    let mut key = 0xcbf2_9ce4_8422_2325u64;
+    let mut mix = |v: i64| {
+        key ^= v as u64;
+        key = key.wrapping_mul(0x100_0000_01b3);
+    };
+    mix(ART_VERSION as i64);
+    mix(l.w as i64);
+    mix(l.h as i64);
+    mix(l.index as i64);
+    for (w, r) in &l.widgets {
+        mix(*w as i64);
+        mix(((r.x as i64) << 32) ^ ((r.y as i64) << 16) ^ ((r.w as i64) << 8) ^ r.h as i64);
+    }
+    let dir = crate::config::config_dir().join("cache");
+    let path = dir.join(format!("{}-{}x{}-{:016x}.png", t.name, l.w, l.h, key));
+    if let Ok(img) = image::open(&path) {
+        let img = img.to_rgb8();
+        if img.width() as i32 == cv.w && img.height() as i32 == cv.h {
+            for (i, p) in img.pixels().enumerate() {
+                cv.px[i] = (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32;
+            }
+            return;
+        }
+    }
+    paint_scene(t, cv, l, moon_age);
+    let _ = std::fs::create_dir_all(&dir);
+    let mut img = image::RgbImage::new(cv.w as u32, cv.h as u32);
+    for (i, p) in img.pixels_mut().enumerate() {
+        let c = cv.px[i];
+        *p = image::Rgb([(c >> 16) as u8, (c >> 8) as u8, c as u8]);
+    }
+    if img.save(&path).is_ok() {
+        prune(&dir, 16);
+    }
+}
+
+/// Keep only the newest `keep` renders in the cache.
+fn prune(dir: &std::path::Path, keep: usize) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut files: Vec<_> = rd
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "png"))
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, p) in files.into_iter().skip(keep) {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+fn paint_scene(t: &Theme, cv: &mut Canvas, l: &MonitorLayout, moon_age: f32) {
     let full = cv.bounds();
     let seed = (l.w as u32).wrapping_mul(31) ^ (l.h as u32).wrapping_mul(17) ^ (l.index as u32 * 1013);
     let s = l.w.min(l.h) as f32;
@@ -307,6 +382,7 @@ pub fn draw_scene(t: &Theme, cv: &mut Canvas, l: &MonitorLayout, moon_age: f32) 
             look.glints = glints;
             m.render(cv, look);
         }
+        Scene::Liquid => crate::liquid::draw(cv, l, seed),
         Scene::Thorn => {
             art::sky(cv, full, 3.0, 8.0, seed);
             art::stars(cv, full, 0.12, seed as u64, None);

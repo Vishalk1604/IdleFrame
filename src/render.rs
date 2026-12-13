@@ -351,7 +351,7 @@ impl Screen {
             chrome.render(cv, look);
         }
         if t.skin == Skin::Chrome {
-            if t.scene != Scene::Thorn {
+            if !matches!(t.scene, Scene::Thorn | Scene::Liquid) {
                 // the axis everything mirrors about
                 // broken wherever a widget sits on it
                 let x = l.w / 2;
@@ -360,7 +360,9 @@ impl Screen {
                 let end = (l.h as f32 * 0.96) as i32;
                 let step = (7.0 * u).max(3.0) as i32;
                 while y < end {
-                    if !l.widgets.iter().any(|(_, r)| x >= r.x - clear && x < r.right() + clear && y >= r.y - clear && y < r.bottom() + clear) {
+                    let under = cv.px[(y * cv.w + x) as usize];
+                    let lit = (under >> 16 & 255).max(under >> 8 & 255) > 48;
+                    if !lit && !l.widgets.iter().any(|(_, r)| x >= r.x - clear && x < r.right() + clear && y >= r.y - clear && y < r.bottom() + clear) {
                         cv.blend(x, y, pal.line, 255);
                     }
                     y += step;

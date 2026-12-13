@@ -137,7 +137,8 @@ impl State {
             f.draw(cv, Face::Mono, px(9.5), px(x), px(y), t, DIM, px(1.8));
         };
         label(f, cv, 24.0, 104.0, "THEME");
-        let tw = (WIDTH as f32 - 48.0 - 36.0) / 4.0;
+        let cols = THEMES.len().div_ceil(2);
+        let tw = (WIDTH as f32 - 48.0 - 12.0 * (cols - 1) as f32) / cols as f32;
         let th = tw * 9.0 / 16.0;
         let size = rect(0.0, 0.0, tw, th);
         if self.thumbs.first().map_or(true, |c| c.w != size.w) {
@@ -145,7 +146,7 @@ impl State {
         }
         let current = theme::get(&cfg.theme).name;
         for (i, (name, title)) in THEMES.iter().enumerate() {
-            let r = rect(24.0 + (i % 4) as f32 * (tw + 12.0), 114.0 + (i / 4) as f32 * 122.0, tw, th);
+            let r = rect(24.0 + (i % cols) as f32 * (tw + 12.0), 114.0 + (i / cols) as f32 * 112.0, tw, th);
             let thumb = &self.thumbs[i];
             for y in 0..thumb.h.min(r.h) {
                 for x in 0..thumb.w.min(r.w) {

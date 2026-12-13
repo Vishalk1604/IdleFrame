@@ -5,7 +5,16 @@
 * **Linux (X11):** `idleframe-linux-x86_64.tar.gz`. Compiled and render-tested in CI, not yet
   tried on a real desktop.
 
-## What's new in 0.3.0
+## What's new in 0.4.0
+
+* The chrome themes are now ray traced: real 3D silver tubes with smooth antialiased edges,
+  rounded joins where branches meet, Fresnel reflections, ambient occlusion and studio lighting.
+* New **liquid** theme: flowing liquid silver over the whole screen on deep black, with droplets
+  and a rippled black pool reflecting it. The stats stand in a row on the pool.
+* Ray-traced scenes render once on all CPU cores and are cached, so later starts are instant.
+* The settings window shows the themes in two rows of five.
+
+## 0.3.0
 
 * The cybersigilism themes are now real chrome: shaded 3D silver with reflections, highlights,
   glints and a soft glow, and bolder mirrored designs.

@@ -1,14 +1,17 @@
-//! Polished chrome. Strokes are rasterised into a height field, each one a
-//! rounded tube with a faint blade ridge down its middle, then lit as mirror
-//! metal reflecting a studio: a bright sky that burns out at the horizon, a
-//! hard dark horizon line with a near-black floor under it, an overhead
-//! softbox and two strip lights. A key light adds the hot specular,
-//! where strokes meet they shade each other, and under it all sit a soft drop
-//! shadow, bloom and a few star glints. It is drawn once per layout, never
-//! per tick, so the cost doesn't matter at runtime.
+//! Ray-traced silver. Each stroke is a real 3D tube (its radius follows the
+//! stroke's taper) lying on the picture plane; tubes are joined with a
+//! smooth union, so where a branch leaves a stem the metal flows into it with
+//! a small rounded fillet instead of a crease. Every pixel is sampled four
+//! times; each sample is sphere-traced to the surface, reflected off it as
+//! polished silver (Fresnel), traced again so the metal reflects itself, and
+//! finally sees the studio in `rt::Env`. Ambient occlusion darkens the
+//! crevices. A soft drop shadow, bloom and star glints finish it.
+//!
+//! This runs once per layout on every CPU core, and the finished scene is
+//! cached on disk, so it costs nothing while the wallpaper runs.
 
-use crate::art::Rng;
 use crate::canvas::Canvas;
+use crate::rt::{self, v3, Env, Layer, V3};
 
 pub type P = (f32, f32);
 
@@ -30,7 +33,7 @@ pub struct Metal {
     hairs: Vec<Hair>,
 }
 
-/// How a piece is lit.
+/// How a piece is lit and finished.
 #[derive(Clone, Copy)]
 pub struct Look {
     pub seed: u64,
@@ -48,121 +51,263 @@ impl Look {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Seg {
+    a: V3,
+    d: V3,
+    l2: f32,
+    ra: f32,
+    rb: f32,
+    /// ra - rb, and l2 - (ra - rb)^2, for the round-cone distance.
+    rr: f32,
+    a2: f32,
+    stroke: u32,
+}
+
+/// Exact distance to a "round cone": two spheres joined by the cone tangent
+/// to both (after Inigo Quilez). Pieces of a stroke share their end spheres,
+/// so a chain of them is smooth.
 #[inline]
-fn smooth(e0: f32, e1: f32, x: f32) -> f32 {
-    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
+fn round_cone(p: V3, s: &Seg) -> f32 {
+    let pa = p.sub(s.a);
+    if s.a2 <= 1e-6 {
+        // one sphere swallows the other
+        let t = (pa.dot(s.d) / s.l2).clamp(0.0, 1.0);
+        return pa.sub(s.d.mul(t)).len() - (s.ra + (s.rb - s.ra) * t);
+    }
+    let l2 = s.l2;
+    let y = pa.dot(s.d);
+    let z = y - l2;
+    let q = pa.mul(l2).sub(s.d.mul(y));
+    let x2 = q.dot(q);
+    let y2 = y * y * l2;
+    let z2 = z * z * l2;
+    let k = s.rr.signum() * s.rr * s.rr * x2;
+    let il2 = 1.0 / l2;
+    if z.signum() * s.a2 * z2 > k {
+        return (x2 + z2).sqrt() * il2 - s.rb;
+    }
+    if y.signum() * s.a2 * y2 < k {
+        return (x2 + y2).sqrt() * il2 - s.ra;
+    }
+    ((x2 * s.a2 * il2).sqrt() + y * s.rr) * il2 - s.ra
 }
 
-/// 1 inside [a, b], with soft edges `e` wide.
+/// The scene as the tracer sees it: segments bucketed in a 2D grid.
+struct Scene {
+    segs: Vec<Seg>,
+    /// For each cell, the indices of segments that may be near it, sorted by
+    /// stroke.
+    cells: Vec<Vec<u32>>,
+    gx0: f32,
+    gy0: f32,
+    cs: f32,
+    gw: usize,
+    gh: usize,
+    /// Largest fillet radius.
+    k: f32,
+    /// Top of the tallest tube.
+    zmax: f32,
+}
+
 #[inline]
-fn band(x: f32, a: f32, b: f32, e: f32) -> f32 {
-    smooth(a - e, a + e, x) * (1.0 - smooth(b - e, b + e, x))
+fn smin(a: f32, b: f32, k: f32) -> f32 {
+    let h = (k - (a - b).abs()).max(0.0) / k;
+    a.min(b) - h * h * k * 0.25
 }
 
-/// Reflected brightness of the studio in direction (rx, ry, rz); screen y is
-/// down, z points at the viewer.
-fn studio(rx: f32, ry: f32, rz: f32, strip: f32) -> f32 {
-    // A surface facing the viewer sees a little above the horizon.
-    let el = (-ry * 0.94 + rz * 0.24).clamp(-1.0, 1.0);
-    let sky = {
-        let mut v = 0.46 + 0.54 * (-el * 5.5).exp();
-        v -= 0.22 * smooth(0.3, 0.75, el);
-        // overhead softbox
-        v + band(el, 0.80, 0.93, 0.012) * (1.08 - v)
-    };
-    let ground = 0.03 + 0.17 * smooth(-0.06, -0.9, el) + 0.16 * (-((el + 0.34) / 0.035).powi(2)).exp();
-    let mut v = ground + (sky - ground) * smooth(-0.010, 0.010, el);
-    // vertical strip lights, seen left and right
-    let up = smooth(-0.35, -0.1, el);
-    v += band(rx, strip, strip + 0.16, 0.018) * up * (1.1 - v) * 0.9;
-    v += band(rx, -strip - 0.36, -strip - 0.26, 0.014) * up * (1.0 - v) * 0.5;
-    v
-}
-
-#[inline]
-fn add(px: u32, r: f32, g: f32, b: f32) -> u32 {
-    let cr = ((px >> 16 & 255) as f32 + r).min(255.0) as u32;
-    let cg = ((px >> 8 & 255) as f32 + g).min(255.0) as u32;
-    let cb = ((px & 255) as f32 + b).min(255.0) as u32;
-    cr << 16 | cg << 8 | cb
-}
-
-/// Average down by `f` in both directions.
-fn shrink(src: &[f32], w: usize, h: usize, f: usize) -> (Vec<f32>, usize, usize) {
-    let (w2, h2) = (w.div_ceil(f), h.div_ceil(f));
-    let mut out = vec![0.0; w2 * h2];
-    let mut n = vec![0u16; w2 * h2];
-    for y in 0..h {
-        let row = y / f * w2;
-        for x in 0..w {
-            out[row + x / f] += src[y * w + x];
-            n[row + x / f] += 1;
+/// Subdivide a stroke along a Catmull-Rom curve through its points, finely
+/// enough (relative to its width) that the joints between the straight
+/// pieces don't show in the reflections.
+fn resample(pts: &[(P, f32)]) -> Vec<(P, f32)> {
+    let n = pts.len();
+    let mut out = Vec::with_capacity(n * 2);
+    for i in 0..n - 1 {
+        let (p0, r0) = pts[i.saturating_sub(1)];
+        let (p1, r1) = pts[i];
+        let (p2, r2) = pts[i + 1];
+        let (p3, r3) = pts[(i + 2).min(n - 1)];
+        let len = (p2.0 - p1.0).hypot(p2.1 - p1.1);
+        let step = (0.15 * r1.max(r2)).clamp(1.0, 4.0);
+        let k = ((len / step).ceil() as usize).clamp(1, 64);
+        for j in 0..k {
+            let t = j as f32 / k as f32;
+            let (t2, t3) = (t * t, t * t * t);
+            let cr = |a: f32, b: f32, c: f32, d: f32| 0.5 * (2.0 * b + (-a + c) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t2 + (-a + 3.0 * b - 3.0 * c + d) * t3);
+            // the radius follows a curve too, or every original point would
+            // show as a step in the reflections
+            let r = cr(r0, r1, r2, r3).max(r1.min(r2) * 0.5);
+            out.push(((cr(p0.0, p1.0, p2.0, p3.0), cr(p0.1, p1.1, p2.1, p3.1)), r));
         }
     }
-    for (o, k) in out.iter_mut().zip(n) {
-        *o /= k.max(1) as f32;
-    }
-    (out, w2, h2)
+    out.push(pts[n - 1]);
+    out
 }
 
-/// Box blur run three times in each direction (close to a gaussian).
-fn blur(buf: &mut [f32], w: usize, h: usize, r: usize) {
-    blur_n(buf, w, h, r, 3);
-}
-
-fn blur_n(buf: &mut [f32], w: usize, h: usize, r: usize, passes: usize) {
-    if r == 0 || w == 0 || h == 0 {
-        return;
-    }
-    let mut tmp = vec![0.0f32; w.max(h)];
-    let norm = 1.0 / (2 * r + 1) as f32;
-    for _ in 0..passes {
-        for y in 0..h {
-            let row = &mut buf[y * w..y * w + w];
-            let mut acc = 0.0;
-            for i in 0..=r.min(w - 1) {
-                acc += row[i];
-            }
-            acc += row[0] * r as f32;
-            for x in 0..w {
-                tmp[x] = acc * norm;
-                let add = row[(x + r + 1).min(w - 1)];
-                let sub = row[x.saturating_sub(r)];
-                acc += add - sub;
-            }
-            row.copy_from_slice(&tmp[..w]);
-        }
-        for x in 0..w {
-            let mut acc = 0.0;
-            for i in 0..=r.min(h - 1) {
-                acc += buf[i * w + x];
-            }
-            acc += buf[x] * r as f32;
-            for y in 0..h {
-                tmp[y] = acc * norm;
-                let add = buf[(y + r + 1).min(h - 1) * w + x];
-                let sub = buf[y.saturating_sub(r) * w + x];
-                acc += add - sub;
-            }
-            for y in 0..h {
-                buf[y * w + x] = tmp[y];
+impl Scene {
+    fn build(m: &Metal, size: f32) -> Scene {
+        let k = (size * 0.009).clamp(1.5, 12.0);
+        let mut segs = Vec::new();
+        let mut zmax = 0.0f32;
+        for (si, s) in m.strokes.iter().enumerate() {
+            let pts = resample(&s.pts);
+            for w in pts.windows(2) {
+                let ((p, ra), (q, rb)) = (w[0], w[1]);
+                let a = v3(p.0, p.1, s.z);
+                let d = v3(q.0 - p.0, q.1 - p.1, 0.0);
+                let (ra, rb) = (ra.max(0.05), rb.max(0.05));
+                let l2 = d.dot(d).max(1e-6);
+                let rr = ra - rb;
+                segs.push(Seg { a, d, l2, ra, rb, rr, a2: l2 - rr * rr, stroke: si as u32 });
+                zmax = zmax.max(s.z + ra.max(rb));
             }
         }
+        let (bx0, by0, bx1, by1) = m.bounds();
+        let cs = (size / 90.0).clamp(4.0, 24.0);
+        let gx0 = bx0 - k - cs;
+        let gy0 = by0 - k - cs;
+        let gw = ((bx1 - gx0 + k + cs) / cs).ceil() as usize + 1;
+        let gh = ((by1 - gy0 + k + cs) / cs).ceil() as usize + 1;
+        let mut cells = vec![Vec::new(); gw * gh];
+        for (i, s) in segs.iter().enumerate() {
+            // every cell within reach of the tube, its fillet and one cell
+            let e = s.ra.max(s.rb) + k + cs;
+            let (x0, x1) = (s.a.x.min(s.a.x + s.d.x) - e, s.a.x.max(s.a.x + s.d.x) + e);
+            let (y0, y1) = (s.a.y.min(s.a.y + s.d.y) - e, s.a.y.max(s.a.y + s.d.y) + e);
+            let cx0 = ((x0 - gx0) / cs).floor().max(0.0) as usize;
+            let cy0 = ((y0 - gy0) / cs).floor().max(0.0) as usize;
+            let cx1 = (((x1 - gx0) / cs).floor() as usize).min(gw - 1);
+            let cy1 = (((y1 - gy0) / cs).floor() as usize).min(gh - 1);
+            for cy in cy0..=cy1 {
+                for cx in cx0..=cx1 {
+                    cells[cy * gw + cx].push(i as u32);
+                }
+            }
+        }
+        Scene { segs, cells, gx0, gy0, cs, gw, gh, k, zmax }
     }
-}
 
-/// Bilinear sample of a shrunk buffer at full-size pixel (x, y).
-#[inline]
-fn sample(buf: &[f32], w: usize, h: usize, f: usize, x: f32, y: f32) -> f32 {
-    let fx = (x / f as f32 - 0.5).clamp(0.0, (w - 1) as f32);
-    let fy = (y / f as f32 - 0.5).clamp(0.0, (h - 1) as f32);
-    let (x0, y0) = (fx as usize, fy as usize);
-    let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
-    let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
-    let a = buf[y0 * w + x0] + (buf[y0 * w + x1] - buf[y0 * w + x0]) * tx;
-    let b = buf[y1 * w + x0] + (buf[y1 * w + x1] - buf[y1 * w + x0]) * tx;
-    a + (b - a) * ty
+    #[inline]
+    fn cell(&self, x: f32, y: f32) -> Option<&[u32]> {
+        let cx = ((x - self.gx0) / self.cs).floor();
+        let cy = ((y - self.gy0) / self.cs).floor();
+        if cx < 0.0 || cy < 0.0 || cx >= self.gw as f32 || cy >= self.gh as f32 {
+            return None;
+        }
+        let c = &self.cells[cy as usize * self.gw + cx as usize];
+        if c.is_empty() {
+            None
+        } else {
+            Some(c)
+        }
+    }
+
+    /// Signed distance to the metal (negative inside).
+    fn sdf(&self, p: V3) -> f32 {
+        let Some(list) = self.cell(p.x, p.y) else {
+            // nothing within a cell's width
+            return self.cs * 0.9;
+        };
+        let mut acc = f32::MAX;
+        let mut acc_r = 1.0f32;
+        let (mut cur, mut best, mut best_r) = (u32::MAX, f32::MAX, 1.0f32);
+        let fold = |acc: &mut f32, acc_r: &mut f32, d: f32, r: f32| {
+            if *acc == f32::MAX {
+                *acc = d;
+                *acc_r = r;
+            } else {
+                // the fillet is no wider than the thinner of the two strokes
+                let k = (0.8 * acc_r.min(r)).clamp(0.4, self.k);
+                if d < *acc {
+                    *acc_r = r;
+                }
+                *acc = smin(*acc, d, k);
+            }
+        };
+        for &i in list {
+            let s = &self.segs[i as usize];
+            if s.stroke != cur {
+                if cur != u32::MAX {
+                    fold(&mut acc, &mut acc_r, best, best_r);
+                }
+                cur = s.stroke;
+                best = f32::MAX;
+            }
+            let d = round_cone(p, s);
+            let t = (p.sub(s.a).dot(s.d) / s.l2).clamp(0.0, 1.0);
+            let r = s.ra + (s.rb - s.ra) * t;
+            if d < best {
+                best = d;
+                best_r = r;
+            }
+        }
+        if cur != u32::MAX {
+            fold(&mut acc, &mut acc_r, best, best_r);
+        }
+        acc
+    }
+
+    fn normal(&self, p: V3) -> V3 {
+        let e = 0.2;
+        let g = v3(
+            self.sdf(v3(p.x + e, p.y, p.z)) - self.sdf(v3(p.x - e, p.y, p.z)),
+            self.sdf(v3(p.x, p.y + e, p.z)) - self.sdf(v3(p.x, p.y - e, p.z)),
+            self.sdf(v3(p.x, p.y, p.z + e)) - self.sdf(v3(p.x, p.y, p.z - e)),
+        );
+        // exactly between two mirrored strokes the gradient can vanish
+        if g.len() < 1e-5 {
+            v3(0.0, 0.0, 1.0)
+        } else {
+            g.norm()
+        }
+    }
+
+    /// Sphere-trace from `o` along `d`; the hit point, if any.
+    fn march(&self, o: V3, d: V3, max: f32) -> Option<V3> {
+        let mut t = 0.0;
+        for _ in 0..72 {
+            let p = o.add(d.mul(t));
+            if p.z > self.zmax + 1.0 && d.z >= 0.0 {
+                return None;
+            }
+            if p.z < -self.zmax - 1.0 && d.z <= 0.0 {
+                return None;
+            }
+            let s = self.sdf(p);
+            if s < 0.03 {
+                return Some(p);
+            }
+            t += s.max(0.05);
+            if t > max {
+                return None;
+            }
+        }
+        None
+    }
+
+    /// Light leaving silver at `p` towards direction `-d`.
+    fn shade(&self, env: &Env, p: V3, d: V3, depth: u32, jit: (f32, f32)) -> V3 {
+        let n = self.normal(p);
+        // a whisper of roughness, different for each sample
+        let r = d.reflect(n).add(v3(jit.0, jit.1, 0.0)).norm();
+        let f = rt::silver(-d.dot(n));
+        let seen = if depth > 0 {
+            match self.march(p.add(n.mul(0.6)), r, self.cs * 30.0) {
+                Some(q) => self.shade(env, q, r, depth - 1, (0.0, 0.0)),
+                None => env.at(r),
+            }
+        } else {
+            env.at(r)
+        };
+        // ambient occlusion: how much metal crowds the space above the point
+        let mut occ = 0.0;
+        for i in 1..=4 {
+            let h = i as f32 * 1.6;
+            occ += (h - self.sdf(p.add(n.mul(h)))).max(0.0) / h * (0.5f32).powi(i - 1);
+        }
+        let ao = (1.0 - 0.45 * occ).clamp(0.25, 1.0);
+        v3(seen.x * f.x * ao, seen.y * f.y * ao, seen.z * f.z * ao)
+    }
 }
 
 impl Metal {
@@ -171,7 +316,7 @@ impl Metal {
     }
 
     /// A stroke through `pts`, each point with its half width; `z` lifts it
-    /// above (positive) or below other strokes where they cross.
+    /// towards the viewer.
     pub fn stroke(&mut self, pts: &[(P, f32)], z: f32) {
         if pts.len() >= 2 {
             self.strokes.push(Stroke { pts: pts.to_vec(), z });
@@ -223,7 +368,6 @@ impl Metal {
         }
         let (bx0, by0, bx1, by1) = self.bounds();
         let size = (bx1 - bx0).max(by1 - by0).max(1.0);
-        // glow and shadow reach past the strokes
         let reach = (size * 0.06).clamp(6.0, 90.0);
         let cl = cv.clip();
         let x0 = ((bx0 - reach).floor() as i32).max(cl.x);
@@ -234,246 +378,74 @@ impl Metal {
             return;
         }
         let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
-        let mut hgt = vec![f32::MIN; w * h];
-        let mut cov = vec![0.0f32; w * h];
-
-        // ---- height field. Each stroke measures every pixel against its
-        // nearest point on the centre line, so the surface stays smooth along
-        // the stroke; strokes then merge by taking the higher surface.
-        let mut near: Vec<(f32, f32)> = Vec::new();
-        for s in &self.strokes {
-            let mut b = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-            for &(p, r) in &s.pts {
-                b = (b.0.min(p.0 - r), b.1.min(p.1 - r), b.2.max(p.0 + r), b.3.max(p.1 + r));
+        let scene = Scene::build(self, size);
+        let env = Env::studio(look.seed);
+        // four samples a pixel on a rotated grid; where they disagree (edges,
+        // sharp reflections) twelve more
+        const SS: [(f32, f32); 4] = [(0.375, 0.125), (0.875, 0.375), (0.125, 0.625), (0.625, 0.875)];
+        let top = scene.zmax + 2.0;
+        let mut px = vec![(0u32, 0.0f32, 0.0f32); w * h];
+        // returns (tone-mapped colour, raw luminance)
+        let trace = |x: f32, y: f32, k: usize| -> Option<(V3, f32)> {
+            let d = v3(0.0, 0.0, -1.0);
+            let p = scene.march(v3(x, y, top), d, top * 2.0 + 2.0)?;
+            let a = k as f32 * 2.399;
+            let c = scene.shade(&env, p, d, 1, (a.cos() * 0.012, a.sin() * 0.012));
+            if c.x.is_finite() && c.y.is_finite() && c.z.is_finite() {
+                Some((rt::aces(c, 1.2), 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z))
+            } else {
+                None
             }
-            let sx0 = ((b.0 - 1.0).floor() as i32).max(x0);
-            let sy0 = ((b.1 - 1.0).floor() as i32).max(y0);
-            let sx1 = ((b.2 + 1.0).ceil() as i32).min(x1 - 1);
-            let sy1 = ((b.3 + 1.0).ceil() as i32).min(y1 - 1);
-            if sx1 < sx0 || sy1 < sy0 {
-                continue;
-            }
-            let lw = (sx1 - sx0 + 1) as usize;
-            near.clear();
-            near.resize(lw * (sy1 - sy0 + 1) as usize, (f32::MAX, 0.0));
-            for seg in s.pts.windows(2) {
-                let ((a, wa), (bb, wb)) = (seg[0], seg[1]);
-                let wm = wa.max(wb);
-                let qx0 = ((a.0.min(bb.0) - wm - 1.0).floor() as i32).max(sx0);
-                let qy0 = ((a.1.min(bb.1) - wm - 1.0).floor() as i32).max(sy0);
-                let qx1 = ((a.0.max(bb.0) + wm + 1.0).ceil() as i32).min(sx1);
-                let qy1 = ((a.1.max(bb.1) + wm + 1.0).ceil() as i32).min(sy1);
-                let (dx, dy) = (bb.0 - a.0, bb.1 - a.1);
-                let l2 = (dx * dx + dy * dy).max(1e-6);
-                for py in qy0..=qy1 {
-                    for px in qx0..=qx1 {
-                        let (qx, qy) = (px as f32 + 0.5 - a.0, py as f32 + 0.5 - a.1);
-                        let t = ((qx * dx + qy * dy) / l2).clamp(0.0, 1.0);
-                        let (ex, ey) = (qx - dx * t, qy - dy * t);
-                        let d2 = ex * ex + ey * ey;
-                        let j = (py - sy0) as usize * lw + (px - sx0) as usize;
-                        if d2 < near[j].0 {
-                            near[j] = (d2, wa + (wb - wa) * t);
+        };
+        rt::par_rows(&mut px, w, |row0, rows| {
+            for (j, out) in rows.chunks_mut(w).enumerate() {
+                let y = (row0 + j) as f32 + y0 as f32;
+                for (i, o) in out.iter_mut().enumerate() {
+                    let x = i as f32 + x0 as f32;
+                    if scene.cell(x + 0.5, y + 0.5).is_none() && scene.cell(x, y).is_none() && scene.cell(x + 1.0, y + 1.0).is_none() {
+                        continue;
+                    }
+                    let (mut sum, mut hits, mut n, mut raw) = (v3(0.0, 0.0, 0.0), 0usize, 0usize, 0.0f32);
+                    let (mut lo, mut hi) = (f32::MAX, 0.0f32);
+                    for (k, (sx, sy)) in SS.iter().enumerate() {
+                        n += 1;
+                        if let Some((c, l)) = trace(x + sx, y + sy, k) {
+                            lo = lo.min(c.y);
+                            hi = hi.max(c.y);
+                            sum = sum.add(c);
+                            raw += l;
+                            hits += 1;
                         }
                     }
-                }
-            }
-            for py in sy0..=sy1 {
-                for px in sx0..=sx1 {
-                    let (d2, r) = near[(py - sy0) as usize * lw + (px - sx0) as usize];
-                    if d2 == f32::MAX {
-                        continue;
+                    if hits > 0 && (hits < 4 || hi - lo > 0.12) {
+                        for k in 0..12 {
+                            let (sx, sy) = (((k % 4) as f32 + 0.5) / 4.0, ((k / 4) as f32 + 0.5 + (k % 4) as f32 * 0.25) / 3.0 % 1.0);
+                            n += 1;
+                            if let Some((c, l)) = trace(x + sx, y + sy, k + 4) {
+                                sum = sum.add(c);
+                                raw += l;
+                                hits += 1;
+                            }
+                        }
                     }
-                    let d = d2.sqrt();
-                    let c = (r - d + 0.5).clamp(0.0, 1.0);
-                    if c <= 0.0 {
-                        continue;
-                    }
-                    let i = (py - y0) as usize * w + (px - x0) as usize;
-                    let x = (d / r.max(1e-3)).min(1.0);
-                    let z = s.z + r * (0.62 * (1.0 - x * x).max(0.0).sqrt() + 0.38 * (1.0 - x));
-                    if z > hgt[i] {
-                        hgt[i] = z;
-                    }
-                    if c > cov[i] {
-                        cov[i] = c;
+                    if hits > 0 {
+                        let c = sum.mul(1.0 / hits as f32);
+                        let lum = raw / hits as f32;
+                        *o = (rt::gamma(c), hits as f32 / n as f32, (lum - 1.2).max(0.0));
                     }
                 }
             }
-        }
-        for v in &mut hgt {
-            if *v == f32::MIN {
-                *v = 0.0;
-            }
-        }
-        // a touch of smoothing keeps the reflections from stair-stepping
-        blur_n(&mut hgt, w, h, 1, 1);
-
-        // ---- drop shadow, cast down and to the right
-        let fs = 4usize;
-        let (mut sh, sw, shh) = shrink(&cov, w, h, fs);
-        blur(&mut sh, sw, shh, ((size * 0.010) / fs as f32).round().max(1.0) as usize);
-        let (ox, oy) = (size * 0.006, size * 0.014);
-        // ---- contact shading where strokes pass over each other
-        let fa = 2usize;
-        let (mut ao, aw, ah) = shrink(&hgt, w, h, fa);
-        blur(&mut ao, aw, ah, ((size * 0.008) / fa as f32).round().max(1.0) as usize);
-
-        let mut rng = Rng::new(look.seed ^ 0xC4_80_3E);
-        let strip = rng.range(0.38, 0.62);
-        let key = {
-            let (lx, ly, lz) = (rng.range(-0.6, -0.3), -0.8f32, 0.55f32);
-            let n = (lx * lx + ly * ly + lz * lz).sqrt();
-            (lx / n, ly / n, lz / n)
+        });
+        let layer = Layer {
+            x0,
+            y0,
+            w,
+            h,
+            col: px.iter().map(|p| p.0).collect(),
+            cov: px.iter().map(|p| p.1).collect(),
+            hot: px.iter().map(|p| p.2).collect(),
         };
-        // half vector between key light and the viewer
-        let hv = {
-            let (x, y, z) = (key.0, key.1, key.2 + 1.0);
-            let n = (x * x + y * y + z * z).sqrt();
-            (x / n, y / n, z / n)
-        };
-
-        let mut out = vec![0u32; w * h];
-        let mut lum = vec![0.0f32; w * h];
-        // the hottest highlight in each cell, for the glints
-        let cell = ((size * 0.07) as usize).max(8);
-        let cols = w.div_ceil(cell);
-        let mut hot = vec![(0.0f32, 0usize, 0usize); cols * h.div_ceil(cell)];
-        let at = |x: usize, y: usize| hgt[y * w + x];
-        for y in 0..h {
-            for x in 0..w {
-                let i = y * w + x;
-                let c = cov[i];
-                if c <= 0.0 {
-                    continue;
-                }
-                let gx = (at((x + 1).min(w - 1), y) - at(x.saturating_sub(1), y)) * 0.5;
-                let gy = (at(x, (y + 1).min(h - 1)) - at(x, y.saturating_sub(1))) * 0.5;
-                let (mut nx, mut ny, mut nz) = (-gx, -gy, 1.0f32);
-                let nl = (nx * nx + ny * ny + nz * nz).sqrt();
-                nx /= nl;
-                ny /= nl;
-                nz /= nl;
-                // mirror reflection of the view ray
-                let (rx, ry, rz) = (2.0 * nz * nx, 2.0 * nz * ny, 2.0 * nz * nz - 1.0);
-                // a hint of dispersion: the channels see the studio a touch apart
-                let lr = studio(rx, ry - 0.012, rz, strip);
-                let lg = studio(rx, ry, rz, strip);
-                let lb = studio(rx, ry + 0.012, rz, strip);
-                let nh = (nx * hv.0 + ny * hv.1 + nz * hv.2).max(0.0);
-                let spec = nh.powi(96) * 1.5 + nh.powi(18) * 0.10;
-                let rim = (1.0 - nz).powi(3) * 0.28;
-                let occl = ((sample(&ao, aw, ah, fa, x as f32, y as f32) - hgt[i]) / (size * 0.02)).clamp(0.0, 1.0);
-                let dim = 1.0 - 0.65 * occl;
-                let tone = |v: f32, t: f32| ((v * 0.94 * t + spec + rim) * dim).clamp(0.0, 1.25);
-                let (r, g, b) = (tone(lr, 0.97), tone(lg, 0.99), tone(lb, 1.03));
-                lum[i] = (0.3 * r + 0.59 * g + 0.11 * b) * c;
-                if c >= 1.0 {
-                    let k = y / cell * cols + x / cell;
-                    if spec * dim > hot[k].0 {
-                        hot[k] = (spec * dim, x, y);
-                    }
-                }
-                let q = |v: f32| (v.min(1.0) * 255.0) as u32;
-                out[i] = q(r) << 16 | q(g) << 8 | q(b);
-            }
-        }
-
-        drop(hgt);
-        // ---- bloom from the brightest parts
-        let fb = 4usize;
-        for v in &mut lum {
-            *v = (*v - 0.78).max(0.0);
-        }
-        let (mut bl, bw, bh) = shrink(&lum, w, h, fb);
-        drop(lum);
-        blur(&mut bl, bw, bh, ((size * 0.014) / fb as f32).round().max(2.0) as usize);
-
-        // ---- composite
-        for y in 0..h {
-            let row = (y as i32 + y0) as usize * cv.w as usize + x0 as usize;
-            for x in 0..w {
-                let i = y * w + x;
-                let mut p = cv.px[row + x];
-                let s = sample(&sh, sw, shh, fs, x as f32 - ox, y as f32 - oy) * look.shadow;
-                if s > 0.003 {
-                    p = crate::canvas::mix(p, 0, (s.min(1.0) * 200.0) as u32);
-                }
-                if cov[i] > 0.0 {
-                    p = crate::canvas::mix(p, out[i], (cov[i] * 255.0) as u32);
-                }
-                let g = sample(&bl, bw, bh, fb, x as f32, y as f32) * look.glow * 900.0;
-                if g > 0.5 {
-                    p = add(p, g * 0.92, g * 0.96, g);
-                }
-                cv.px[row + x] = p;
-            }
-        }
-
-        // ---- star glints on the hottest highlights
-        if look.glints == 0 {
-            return;
-        }
-        let mut cands: Vec<(f32, usize, usize)> = hot.into_iter().filter(|c| c.0 > 0.6).collect();
-        cands.sort_by(|a, b| b.0.total_cmp(&a.0));
-        let mut picked: Vec<(usize, usize)> = Vec::new();
-        for (v, x, y) in cands {
-            if picked.len() >= look.glints {
-                break;
-            }
-            if picked.iter().any(|p| ((p.0 as f32 - x as f32).hypot(p.1 as f32 - y as f32)) < size * 0.18) {
-                continue;
-            }
-            picked.push((x, y));
-            let len = size * rng.range(0.035, 0.075) * v.min(1.3);
-            star(cv, x as f32 + x0 as f32, y as f32 + y0 as f32, len, 0.9);
-        }
-    }
-}
-
-/// A lens glint: long thin horizontal and vertical rays, short diagonals,
-/// and a hot core.
-pub fn star(cv: &mut Canvas, x: f32, y: f32, len: f32, power: f32) {
-    let (cx, cy) = (x.round() as i32, y.round() as i32);
-    let n = len.ceil() as i32;
-    let cl = cv.clip();
-    let mut put = |px: i32, py: i32, v: f32| {
-        if px >= cl.x && py >= cl.y && px < cl.right() && py < cl.bottom() && v > 0.004 {
-            let i = (py * cv.w + px) as usize;
-            let g = v * 255.0;
-            cv.px[i] = add(cv.px[i], g * 0.95, g * 0.97, g);
-        }
-    };
-    for k in -n..=n {
-        let t = 1.0 - k.abs() as f32 / len;
-        if t <= 0.0 {
-            continue;
-        }
-        let v = t.powf(2.4) * power;
-        put(cx + k, cy, v);
-        put(cx, cy + k, v * 0.85);
-        put(cx + k, cy - 1, v * 0.22);
-        put(cx + k, cy + 1, v * 0.22);
-        put(cx - 1, cy + k, v * 0.18);
-        put(cx + 1, cy + k, v * 0.18);
-    }
-    let ld = len * 0.3;
-    for k in -(ld as i32)..=ld as i32 {
-        if k == 0 {
-            continue;
-        }
-        let v = (1.0 - k.abs() as f32 / ld).max(0.0).powf(2.5) * power * 0.4;
-        put(cx + k, cy + k, v);
-        put(cx + k, cy - k, v);
-    }
-    let r = (len * 0.08).max(1.5);
-    let ri = r.ceil() as i32 + 1;
-    for dy in -ri..=ri {
-        for dx in -ri..=ri {
-            let d = ((dx * dx + dy * dy) as f32).sqrt() / r;
-            if d < 1.6 {
-                put(cx + dx, cy + dy, (1.0 - d / 1.6).powi(2) * power * 0.8);
-            }
-        }
+        drop(px);
+        rt::composite(cv, &layer, size, look.shadow, look.glow, look.glints, look.seed);
     }
 }
