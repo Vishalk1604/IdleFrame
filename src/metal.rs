@@ -128,7 +128,7 @@ fn resample(pts: &[(P, f32)]) -> Vec<(P, f32)> {
         let (p2, r2) = pts[i + 1];
         let (p3, r3) = pts[(i + 2).min(n - 1)];
         let len = (p2.0 - p1.0).hypot(p2.1 - p1.1);
-        let step = (0.15 * r1.max(r2)).clamp(1.0, 4.0);
+        let step = (0.2 * r1.max(r2)).clamp(2.0, 5.0);
         let k = ((len / step).ceil() as usize).clamp(1, 64);
         for j in 0..k {
             let t = j as f32 / k as f32;
@@ -163,7 +163,7 @@ impl Scene {
             }
         }
         let (bx0, by0, bx1, by1) = m.bounds();
-        let cs = (size / 90.0).clamp(4.0, 24.0);
+        let cs = (size / 160.0).clamp(4.0, 10.0);
         let gx0 = bx0 - k - cs;
         let gy0 = by0 - k - cs;
         let gw = ((bx1 - gx0 + k + cs) / cs).ceil() as usize + 1;
@@ -248,12 +248,13 @@ impl Scene {
     }
 
     fn normal(&self, p: V3) -> V3 {
+        // four taps on a tetrahedron (after Inigo Quilez)
         let e = 0.2;
-        let g = v3(
-            self.sdf(v3(p.x + e, p.y, p.z)) - self.sdf(v3(p.x - e, p.y, p.z)),
-            self.sdf(v3(p.x, p.y + e, p.z)) - self.sdf(v3(p.x, p.y - e, p.z)),
-            self.sdf(v3(p.x, p.y, p.z + e)) - self.sdf(v3(p.x, p.y, p.z - e)),
-        );
+        let ks = [v3(1.0, -1.0, -1.0), v3(-1.0, -1.0, 1.0), v3(-1.0, 1.0, -1.0), v3(1.0, 1.0, 1.0)];
+        let mut g = v3(0.0, 0.0, 0.0);
+        for k in ks {
+            g = g.add(k.mul(self.sdf(p.add(k.mul(e)))));
+        }
         // exactly between two mirrored strokes the gradient can vanish
         if g.len() < 1e-5 {
             v3(0.0, 0.0, 1.0)
@@ -380,17 +381,15 @@ impl Metal {
         let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
         let scene = Scene::build(self, size);
         let env = Env::studio(look.seed);
-        // four samples a pixel on a rotated grid; where they disagree (edges,
-        // sharp reflections) twelve more
-        const SS: [(f32, f32); 4] = [(0.375, 0.125), (0.875, 0.375), (0.125, 0.625), (0.625, 0.875)];
         let top = scene.zmax + 2.0;
+        let (base, max) = (rt::samples(16), rt::samples(48));
         let mut px = vec![(0u32, 0.0f32, 0.0f32); w * h];
         // returns (tone-mapped colour, raw luminance)
         let trace = |x: f32, y: f32, k: usize| -> Option<(V3, f32)> {
             let d = v3(0.0, 0.0, -1.0);
             let p = scene.march(v3(x, y, top), d, top * 2.0 + 2.0)?;
             let a = k as f32 * 2.399;
-            let c = scene.shade(&env, p, d, 1, (a.cos() * 0.012, a.sin() * 0.012));
+            let c = scene.shade(&env, p, d, 1, (a.cos() * 0.018, a.sin() * 0.018));
             if c.x.is_finite() && c.y.is_finite() && c.z.is_finite() {
                 Some((rt::aces(c, 1.2), 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z))
             } else {
@@ -402,12 +401,18 @@ impl Metal {
                 let y = (row0 + j) as f32 + y0 as f32;
                 for (i, o) in out.iter_mut().enumerate() {
                     let x = i as f32 + x0 as f32;
-                    if scene.cell(x + 0.5, y + 0.5).is_none() && scene.cell(x, y).is_none() && scene.cell(x + 1.0, y + 1.0).is_none() {
+                    if scene.cell(x + 0.5, y + 0.5).is_none() && scene.cell(x - 0.5, y - 0.5).is_none() && scene.cell(x + 1.5, y + 1.5).is_none() && scene.cell(x - 0.5, y + 1.5).is_none() && scene.cell(x + 1.5, y - 0.5).is_none() {
                         continue;
                     }
+                    // 16 samples spread on a tent filter; 32 more where they
+                    // disagree (edges, sharp reflections)
                     let (mut sum, mut hits, mut n, mut raw) = (v3(0.0, 0.0, 0.0), 0usize, 0usize, 0.0f32);
                     let (mut lo, mut hi) = (f32::MAX, 0.0f32);
-                    for (k, (sx, sy)) in SS.iter().enumerate() {
+                    for k in 0..max {
+                        if k == base && (hits == 0 || (hits == base && hi - lo < 0.06)) {
+                            break;
+                        }
+                        let (sx, sy) = rt::tent(k);
                         n += 1;
                         if let Some((c, l)) = trace(x + sx, y + sy, k) {
                             lo = lo.min(c.y);
@@ -415,17 +420,6 @@ impl Metal {
                             sum = sum.add(c);
                             raw += l;
                             hits += 1;
-                        }
-                    }
-                    if hits > 0 && (hits < 4 || hi - lo > 0.12) {
-                        for k in 0..12 {
-                            let (sx, sy) = (((k % 4) as f32 + 0.5) / 4.0, ((k / 4) as f32 + 0.5 + (k % 4) as f32 * 0.25) / 3.0 % 1.0);
-                            n += 1;
-                            if let Some((c, l)) = trace(x + sx, y + sy, k + 4) {
-                                sum = sum.add(c);
-                                raw += l;
-                                hits += 1;
-                            }
                         }
                     }
                     if hits > 0 {

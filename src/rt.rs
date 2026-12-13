@@ -137,8 +137,59 @@ pub fn gamma(c: V3) -> u32 {
     g(c.x) << 16 | g(c.y) << 8 | g(c.z)
 }
 
+/// Leave a core free so the desktop stays smooth while art renders.
+/// The `k`th sample offset inside a pixel: a low-discrepancy (R2) point
+/// warped to a tent filter a pixel wide either side of the centre, so each
+/// pixel blends softly into its neighbours instead of ending in a hard box.
+#[inline]
+pub fn tent(k: usize) -> (f32, f32) {
+    let u = (0.5 + k as f32 * 0.754_877_7).fract();
+    let v = (0.5 + k as f32 * 0.569_840_3).fract();
+    let t = |u: f32| if u < 0.5 { (2.0 * u).sqrt() - 1.0 } else { 1.0 - (2.0 - 2.0 * u).sqrt() };
+    (0.5 + t(u), 0.5 + t(v))
+}
+
 pub fn threads() -> usize {
-    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 32)
+    let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    n.saturating_sub(1).clamp(1, 32)
+}
+
+/// Run the calling thread (and the workers it starts) at the lowest
+/// priority, so rendering only uses time nothing else wants.
+pub fn idle_priority() {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_IDLE};
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE);
+    }
+}
+
+thread_local! {
+    static QUIET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+thread_local! {
+    static DRAFT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Quick, low-sample renders on this thread (for small previews).
+pub fn set_draft(on: bool) {
+    DRAFT.with(|d| d.set(on));
+}
+
+/// Samples a pixel: `full` normally, 4 in draft mode.
+pub fn samples(full: usize) -> usize {
+    if DRAFT.with(|d| d.get()) {
+        4.min(full)
+    } else {
+        full
+    }
+}
+
+/// Mark this thread as a background renderer: its workers run at idle priority.
+pub fn set_quiet() {
+    QUIET.with(|q| q.set(true));
+    idle_priority();
 }
 
 /// Run `f(first_row, rows)` over bands of `buf` (rows `w` long) on every core.
@@ -148,9 +199,14 @@ pub fn par_rows<T: Send>(buf: &mut [T], w: usize, f: impl Fn(usize, &mut [T]) + 
     }
     let band = 8usize;
     let jobs = Mutex::new(buf.chunks_mut(w * band).enumerate());
+    let quiet = QUIET.with(|q| q.get());
+    let (jobs, f) = (&jobs, &f);
     std::thread::scope(|s| {
         for _ in 0..threads() {
-            s.spawn(|| loop {
+            s.spawn(move || loop {
+                if quiet {
+                    idle_priority();
+                }
                 let job = jobs.lock().unwrap().next();
                 match job {
                     Some((i, rows)) => f(i * band, rows),

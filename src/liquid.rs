@@ -158,7 +158,9 @@ pub fn draw(cv: &mut Canvas, l: &crate::layout::MonitorLayout, seed: u32) {
         }
     }
 
-    const SS: [(f32, f32); 4] = [(0.375, 0.125), (0.875, 0.375), (0.125, 0.625), (0.625, 0.875)];
+    // 16 samples a pixel on a tent filter
+    let n = rt::samples(16);
+    let ss: Vec<(f32, f32)> = (0..n).map(rt::tent).collect();
     // what a sample sees: tone-mapped colour and raw luminance, or None for black
     let sample = |x: f32, y: f32, v: f32, gx: f32, gy: f32, rad: f32, b: usize| -> Option<(V3, f32)> {
         // the nearest drop above the tube, if any
@@ -253,7 +255,7 @@ pub fn draw(cv: &mut Canvas, l: &crate::layout::MonitorLayout, seed: u32) {
                 let rad = base_r * swell * m;
                 let (mut sum, mut hits, mut raw) = (v3(0.0, 0.0, 0.0), 0, 0.0);
                 if rad > 0.3 || !by_band[b.min(by_band.len() - 1)].is_empty() {
-                    for (sx, sy) in SS {
+                    for &(sx, sy) in &ss {
                         let (v, gx, gy) = look(x + sx, y + sy);
                         if let Some((c, l)) = sample(x + sx, y + sy, v, gx, gy, rad.max(0.0), b) {
                             sum = sum.add(c);
@@ -264,8 +266,8 @@ pub fn draw(cv: &mut Canvas, l: &crate::layout::MonitorLayout, seed: u32) {
                 }
                 if hits > 0 {
                     // samples that miss see the black behind
-                    let c = sum.mul(0.25);
-                    rows[j * w + i] = (rt::gamma(c), 1.0, (raw / 4.0 - 1.1).max(0.0));
+                    let c = sum.mul(1.0 / n as f32);
+                    rows[j * w + i] = (rt::gamma(c), 1.0, (raw / n as f32 - 1.1).max(0.0));
                 }
             }
         }
@@ -395,7 +397,9 @@ pub fn sheet(cv: &mut Canvas, l: &crate::layout::MonitorLayout, seed: u32) {
         }
         m
     };
-    const SS: [(f32, f32); 4] = [(0.375, 0.125), (0.875, 0.375), (0.125, 0.625), (0.625, 0.875)];
+    // 16 samples a pixel on a tent filter
+    let n = rt::samples(16);
+    let ss: Vec<(f32, f32)> = (0..n).map(rt::tent).collect();
     let mut out = vec![(0u32, 0.0f32); w * h];
     rt::par_rows(&mut out, w, |row0, rows| {
         let nrows = rows.len() / w;
@@ -432,7 +436,7 @@ pub fn sheet(cv: &mut Canvas, l: &crate::layout::MonitorLayout, seed: u32) {
                 let swell = 0.45 + 0.8 * (fbm(x * unit * 1.3 + 17.0, y * unit * 1.3, seed ^ 0x2b, 2) + 0.5).clamp(0.0, 1.0);
                 let am = amp * swell * (0.08 + 0.92 * m);
                 let (mut sum, mut raw) = (v3(0.0, 0.0, 0.0), 0.0f32);
-                for (sx, sy) in SS {
+                for &(sx, sy) in &ss {
                     let (v, gx, gy) = look(x + sx, y + sy);
                     // height = am * sin(2 pi folds v); its slope per pixel
                     let ph = v * folds * std::f32::consts::TAU;
@@ -449,7 +453,7 @@ pub fn sheet(cv: &mut Canvas, l: &crate::layout::MonitorLayout, seed: u32) {
                     sum = sum.add(rt::aces(c, 1.3));
                     raw += 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z;
                 }
-                rows[j * w + i] = (rt::gamma(sum.mul(0.25)), (raw / 4.0 - 1.4).max(0.0));
+                rows[j * w + i] = (rt::gamma(sum.mul(1.0 / n as f32)), (raw / n as f32 - 1.4).max(0.0));
             }
         }
     });

@@ -5,7 +5,16 @@
 * **Linux (X11):** `idleframe-linux-x86_64.tar.gz`. Compiled and render-tested in CI, not yet
   tried on a real desktop.
 
-## What's new in 0.4.1
+## What's new in 0.4.2
+
+* Fixed: switching to a chrome or liquid theme could freeze the app (and look like a crash)
+  while its art rendered. Rendering now runs in the background at idle priority; the old
+  wallpaper stays up until the new one is ready.
+* Smoother renders: 16 to 48 samples per pixel on a soft tent filter, so edges are clean and
+  highlights don't sparkle.
+* The renderer is several times faster, and the settings window's previews open quickly.
+
+## 0.4.1
 
 * The chrome themes are now ray traced: real 3D silver tubes with smooth antialiased edges,
   rounded joins where branches meet, Fresnel reflections, ambient occlusion and studio lighting.

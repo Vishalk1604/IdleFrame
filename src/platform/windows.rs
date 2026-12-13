@@ -818,7 +818,14 @@ pub fn run(mut app: App, mut want_settings: bool) {
             class: wall_class.clone(),
         };
         app.tick();
-        be.build(&mut app);
+        // show the wallpaper now if its art is cached; otherwise ray trace it
+        // in the background first
+        let startup_art = if app.art_ready(&monitors()) {
+            be.build(&mut app);
+            None
+        } else {
+            Some((app.prewarm(&monitors()), true))
+        };
         refresh_autostart();
         if !crate::config::settings_path().exists() {
             // first run: show the settings so people know they are there
@@ -837,6 +844,8 @@ pub fn run(mut app: App, mut want_settings: bool) {
         let mut battery = on_battery();
 
         let mut msg: MSG = std::mem::zeroed();
+        // art being ray traced in the background: (finished, then rebuild rather than restyle)
+        let mut art: Option<(std::sync::Arc<std::sync::atomic::AtomicBool>, bool)> = startup_art;
         'outer: loop {
             let theme = crate::theme::THEMES.iter().position(|t| t.0 == app.theme.name).unwrap_or(0);
             MENU.with(|m| m.set(MenuState { theme, paused }));
@@ -903,9 +912,34 @@ pub fn run(mut app: App, mut want_settings: bool) {
             if let Some(w) = settings.as_mut() {
                 w.update(&mut app);
             }
+            // a new look is shown once its art is ready; ray tracing runs on
+            // a background thread so the desktop and this window never stall
             if std::mem::take(&mut restyle) {
-                hover = None;
-                be.restyle(&mut app);
+                let mons = monitors();
+                if app.art_ready(&mons) {
+                    hover = None;
+                    be.restyle(&mut app);
+                    art = None;
+                } else {
+                    art = Some((app.prewarm(&mons), false));
+                }
+            }
+            if let Some((done, rebuild)) = &art {
+                if done.load(std::sync::atomic::Ordering::SeqCst) {
+                    let rebuild = *rebuild;
+                    art = None;
+                    if !app.art_ready(&monitors()) {
+                        // the screens changed meanwhile: go again
+                        art = Some((app.prewarm(&monitors()), rebuild));
+                    } else if rebuild {
+                        hover = None;
+                        be.build(&mut app);
+                        last_mons = monitors();
+                    } else {
+                        hover = None;
+                        be.restyle(&mut app);
+                    }
+                }
             }
 
             // ---- rebuilds, monitors and the once-a-second sample
@@ -913,9 +947,14 @@ pub fn run(mut app: App, mut want_settings: bool) {
             if let Some(t) = REBUILD_AT.with(|r| r.get()) {
                 if now >= t {
                     REBUILD_AT.with(|r| r.set(None));
-                    hover = None;
-                    be.build(&mut app);
-                    last_mons = monitors();
+                    let mons = monitors();
+                    if app.art_ready(&mons) {
+                        hover = None;
+                        be.build(&mut app);
+                        last_mons = mons;
+                    } else {
+                        art = Some((app.prewarm(&mons), true));
+                    }
                 }
             }
             if now >= next_mon_check {
@@ -995,6 +1034,9 @@ pub fn run(mut app: App, mut want_settings: bool) {
             let mut wait = until.saturating_duration_since(Instant::now());
             if app.animating() {
                 wait = wait.min(Duration::from_millis(45));
+            }
+            if art.is_some() {
+                wait = wait.min(Duration::from_millis(100));
             }
             if settings.as_ref().is_some_and(|w| w.animating()) {
                 wait = wait.min(Duration::from_millis(16));

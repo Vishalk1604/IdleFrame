@@ -219,11 +219,9 @@ impl App {
     }
 
     /// Lay out widgets for the given monitors and draw their static layer.
-    pub fn build_screens(&mut self, mons: &[Monitor]) -> Vec<Screen> {
-        self.fonts.clear_cache();
+    /// Where everything goes on each monitor, for the current settings.
+    pub fn layouts(&self, mons: &[Monitor]) -> Vec<layout::MonitorLayout> {
         let assign = layout::assign(mons, &self.cfg.layout, self.cfg.card);
-        let card = self.card_source();
-        let now = chrono::Local::now();
         mons.iter()
             .enumerate()
             .map(|(i, m)| {
@@ -234,7 +232,46 @@ impl App {
                     _ => {}
                 }
                 let mirror = self.cfg.position == "right";
-                let l = layout::layout(m, &assign[i], &self.cfg.layout, anchor, self.theme.places, mirror, i, mons.len());
+                layout::layout(m, &assign[i], &self.cfg.layout, anchor, self.theme.places, mirror, i, mons.len())
+            })
+            .collect()
+    }
+
+    /// False while some screen's art still has to be ray traced.
+    pub fn art_ready(&self, mons: &[Monitor]) -> bool {
+        self.layouts(mons).iter().all(|l| theme::ready(&self.theme, l))
+    }
+
+    /// Ray trace (and cache) the art for these monitors on a background
+    /// thread at idle priority. The returned flag turns true when done.
+    pub fn prewarm(&self, mons: &[Monitor]) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+        use std::sync::Arc;
+        static GEN: AtomicU64 = AtomicU64::new(0);
+        let gen = GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        let done = Arc::new(AtomicBool::new(false));
+        let flag = done.clone();
+        let layouts = self.layouts(mons);
+        let name = self.theme.name;
+        std::thread::Builder::new()
+            .name("art".into())
+            .spawn(move || {
+                let t = theme::get(name);
+                // a newer request supersedes this one
+                theme::prewarm(&t, &layouts, &|| GEN.load(Ordering::SeqCst) != gen);
+                flag.store(true, Ordering::SeqCst);
+            })
+            .ok();
+        done
+    }
+
+    pub fn build_screens(&mut self, mons: &[Monitor]) -> Vec<Screen> {
+        self.fonts.clear_cache();
+        let card = self.card_source();
+        let now = chrono::Local::now();
+        self.layouts(mons)
+            .into_iter()
+            .map(|l| {
                 let mut s = Screen::new(l);
                 s.draw_static(&mut self.fonts, &self.theme, &card, now);
                 s

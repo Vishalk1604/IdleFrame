@@ -48,7 +48,9 @@ fn thumbnail(name: &str, w: i32, h: i32) -> Canvas {
     let mon = crate::layout::Monitor { id: String::new(), x: 0, y: 0, w: bw, h: bh, work: big.bounds(), primary: true };
     let ws = [W::Clock, W::Cpu, W::Gpu, W::System, W::Activity, W::Peaks];
     let l = crate::layout::layout(&mon, &ws, &crate::config::LayoutCfg::default(), t.anchor, t.places, false, 0, 1);
+    crate::rt::set_draft(true);
     theme::draw_scene(&t, &mut big, &l, 0.18);
+    crate::rt::set_draft(false);
     let mut out = Canvas::new(w, h);
     for y in 0..h {
         for x in 0..w {

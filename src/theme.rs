@@ -280,15 +280,19 @@ pub fn accent_color(name: &str) -> u32 {
 }
 
 /// Bump when the ray-traced art changes, so old cached renders are dropped.
-const ART_VERSION: u32 = 2;
+const ART_VERSION: u32 = 3;
 
 /// Paint the scene. `moon_age` is the real lunar phase (0..1).
 /// The ray-traced scenes take seconds, so they come from the disk cache when
 /// this screen, theme and layout were rendered before.
-pub fn draw_scene(t: &Theme, cv: &mut Canvas, l: &MonitorLayout, moon_age: f32) {
-    let traced = matches!(t.scene, Scene::Sigil | Scene::Thorn | Scene::Seraph | Scene::Nova | Scene::Liquid | Scene::Mercury);
-    if !traced || l.w * l.h < 640 * 360 {
-        return paint_scene(t, cv, l, moon_age);
+fn traced(t: &Theme) -> bool {
+    matches!(t.scene, Scene::Sigil | Scene::Thorn | Scene::Seraph | Scene::Nova | Scene::Liquid | Scene::Mercury)
+}
+
+/// Where this screen's ray-traced art is cached, for themes that have any.
+fn cache_path(t: &Theme, l: &MonitorLayout) -> Option<std::path::PathBuf> {
+    if !traced(t) || l.w * l.h < 640 * 360 {
+        return None;
     }
     let mut key = 0xcbf2_9ce4_8422_2325u64;
     let mut mix = |v: i64| {
@@ -303,8 +307,37 @@ pub fn draw_scene(t: &Theme, cv: &mut Canvas, l: &MonitorLayout, moon_age: f32) 
         mix(*w as i64);
         mix(((r.x as i64) << 32) ^ ((r.y as i64) << 16) ^ ((r.w as i64) << 8) ^ r.h as i64);
     }
-    let dir = crate::config::config_dir().join("cache");
-    let path = dir.join(format!("{}-{}x{}-{:016x}.png", t.name, l.w, l.h, key));
+    Some(crate::config::config_dir().join("cache").join(format!("{}-{}x{}-{:016x}.png", t.name, l.w, l.h, key)))
+}
+
+/// True when drawing this scene is quick: no ray tracing, or already cached.
+pub fn ready(t: &Theme, l: &MonitorLayout) -> bool {
+    cache_path(t, l).is_none_or(|p| p.exists())
+}
+
+/// Render and cache the art for these screens, at idle priority. Run on a
+/// background thread; `stop` abandons it when the user has moved on.
+pub fn prewarm(t: &Theme, layouts: &[MonitorLayout], stop: &dyn Fn() -> bool) {
+    crate::rt::set_quiet();
+    for l in layouts {
+        if stop() {
+            return;
+        }
+        if !ready(t, l) {
+            let mut cv = Canvas::new(l.w, l.h);
+            draw_scene(t, &mut cv, l, 0.0);
+        }
+    }
+}
+
+/// Paint the scene. `moon_age` is the real lunar phase (0..1).
+/// The ray-traced scenes take seconds, so they come from the disk cache when
+/// this screen, theme and layout were rendered before.
+pub fn draw_scene(t: &Theme, cv: &mut Canvas, l: &MonitorLayout, moon_age: f32) {
+    let Some(path) = cache_path(t, l) else {
+        return paint_scene(t, cv, l, moon_age);
+    };
+    let dir = path.parent().unwrap().to_path_buf();
     if let Ok(img) = image::open(&path) {
         let img = img.to_rgb8();
         if img.width() as i32 == cv.w && img.height() as i32 == cv.h {
@@ -314,15 +347,21 @@ pub fn draw_scene(t: &Theme, cv: &mut Canvas, l: &MonitorLayout, moon_age: f32) 
             return;
         }
     }
+    let t0 = std::time::Instant::now();
     paint_scene(t, cv, l, moon_age);
+    crate::log(&format!("rendered {} at {}x{} in {} ms", t.name, l.w, l.h, t0.elapsed().as_millis()));
     let _ = std::fs::create_dir_all(&dir);
     let mut img = image::RgbImage::new(cv.w as u32, cv.h as u32);
     for (i, p) in img.pixels_mut().enumerate() {
         let c = cv.px[i];
         *p = image::Rgb([(c >> 16) as u8, (c >> 8) as u8, c as u8]);
     }
-    if img.save(&path).is_ok() {
-        prune(&dir, 16);
+    // write then rename, so a half-written file is never read back
+    let tmp = path.with_extension(format!("{}.part", std::process::id()));
+    if img.save_with_format(&tmp, image::ImageFormat::Png).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+        prune(&dir, 24);
+    } else {
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 
