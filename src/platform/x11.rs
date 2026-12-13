@@ -234,6 +234,7 @@ impl Backend {
 }
 
 pub fn run(mut app: App) -> Res<()> {
+    std::thread::spawn(crate::plates::export_clean);
     let (c, n) = x11rb::connect(None)?;
     let s = c.setup().roots[n].clone();
     if c.setup().image_byte_order != ImageOrder::LSB_FIRST

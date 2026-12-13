@@ -5,7 +5,21 @@
 * **Linux (X11):** `idleframe-linux-x86_64.tar.gz`. Compiled and render-tested in CI, not yet
   tried on a real desktop.
 
-## What's new in 0.4.2
+## What's new in 0.5.0
+
+* **Path-traced art.** The chrome pieces (sigil, seraph, nova, thorn) and both liquid themes are now
+  rendered in Blender Cycles on an RTX GPU with OptiX: hundreds of samples a pixel, denoised, so
+  edges are clean and there is no noise. The chrome pieces are exact 3D meshes where branches flow
+  into each other with small rounded fillets.
+* **New liquid art.** *Liquid* is a dark sheet of molten silver with deep folds; *mercury* is silver
+  ribbons and drops standing in still black liquid.
+* **No ray tracing on your PC.** The art is built into the program, so a theme only scales its
+  pictures to the screen. Switching themes takes a fraction of a second instead of up to 25 seconds.
+* **Use the art anywhere.** Clean, full-quality copies, with nothing darkened or blurred, are saved to
+  `Pictures\IdleFrame` (transparent PNGs for the chrome, 3840 x 3840 JPEGs for the liquid plates).
+  *Theme art* in the settings window opens the folder.
+
+## 0.4.2
 
 * Fixed: switching to a chrome or liquid theme could freeze the app (and look like a crash)
   while its art rendered. Rendering now runs in the background at idle priority; the old

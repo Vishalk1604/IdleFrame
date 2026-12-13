@@ -18,6 +18,7 @@ pub enum Action {
     Set(&'static str, Value),
     Autostart(bool),
     OpenCards,
+    OpenRenders,
     OpenConfig,
     Updates,
     Quit,
@@ -264,8 +265,8 @@ impl State {
         self.first = false;
 
         // footer buttons
-        let buttons = [("Card pictures", Action::OpenCards), ("Config folder", Action::OpenConfig), ("Check for updates", Action::Updates), ("Quit IdleFrame", Action::Quit)];
-        let bw = (WIDTH as f32 - 48.0 - 36.0) / 4.0;
+        let buttons = [("Card pictures", Action::OpenCards), ("Theme art", Action::OpenRenders), ("Config folder", Action::OpenConfig), ("Updates", Action::Updates), ("Quit", Action::Quit)];
+        let bw = (WIDTH as f32 - 48.0 - 12.0 * (buttons.len() - 1) as f32) / buttons.len() as f32;
         for (i, (text, action)) in buttons.into_iter().enumerate() {
             let r = rect(24.0 + i as f32 * (bw + 12.0), 664.0, bw, 36.0);
             let fill = if hot(r) { 0x262626 } else { CARD };

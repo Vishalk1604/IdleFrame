@@ -146,7 +146,7 @@ fn resample(pts: &[(P, f32)]) -> Vec<(P, f32)> {
 
 impl Scene {
     fn build(m: &Metal, size: f32) -> Scene {
-        let k = (size * 0.009).clamp(1.5, 12.0);
+        let k = (size * 0.012).clamp(1.5, 30.0);
         let mut segs = Vec::new();
         let mut zmax = 0.0f32;
         for (si, s) in m.strokes.iter().enumerate() {
@@ -217,7 +217,7 @@ impl Scene {
                 *acc_r = r;
             } else {
                 // the fillet is no wider than the thinner of the two strokes
-                let k = (0.8 * acc_r.min(r)).clamp(0.4, self.k);
+                let k = (1.2 * acc_r.min(r) + self.k * 0.35).clamp(0.4, self.k);
                 if d < *acc {
                     *acc_r = r;
                 }
@@ -342,6 +342,154 @@ impl Metal {
         } else {
             b
         }
+    }
+
+    /// The strokes as JSON, for rendering the piece in an offline path
+    /// tracer: `[{"z": .., "pts": [[x, y, half_width], ..]}, ..]`.
+    pub fn to_json(&self) -> String {
+        let strokes: Vec<String> = self
+            .strokes
+            .iter()
+            .map(|s| {
+                let pts: Vec<String> = s.pts.iter().map(|(p, r)| format!("[{:.5},{:.5},{:.5}]", p.0, p.1, r)).collect();
+                format!("{{\"z\":{:.5},\"pts\":[{}]}}", s.z, pts.join(","))
+            })
+            .collect();
+        format!("[{}]", strokes.join(","))
+    }
+
+    /// The surface as a binary PLY mesh (quads), for rendering in an offline
+    /// path tracer. Placed so one unit is one pixel of a picture `longside`
+    /// pixels on its long side; sampled every `voxel` units with surface nets
+    /// over the same smooth-union distance field the built-in tracer uses, so
+    /// the fillets where branches join are exact. Returns (ply, bounds).
+    pub fn mesh_ply(&self, longside: f32, voxel: f32) -> (Vec<u8>, (f32, f32, f32, f32)) {
+        let (bx0, by0, bx1, by1) = self.bounds();
+        let k = longside / (bx1 - bx0).max(by1 - by0);
+        // nearly flat, so strokes that meet really touch and fuse
+        let mut m = Metal { strokes: self.strokes.iter().map(|s| Stroke { pts: s.pts.clone(), z: s.z * 0.15 }).collect(), hairs: vec![] };
+        m.place(k, -bx0 * k, -by0 * k);
+        let size = longside;
+        let scene = Scene::build(&m, size);
+        let pad = 4.0 * voxel;
+        let (w, h) = ((bx1 - bx0) * k, (by1 - by0) * k);
+        let nx = ((w + 2.0 * pad) / voxel).ceil() as usize + 1;
+        let ny = ((h + 2.0 * pad) / voxel).ceil() as usize + 1;
+        let zr = scene.zmax + pad;
+        let nz = ((2.0 * zr) / voxel).ceil() as usize + 1;
+        let gx = |i: usize| -pad + i as f32 * voxel;
+        let gy = |j: usize| -pad + j as f32 * voxel;
+        let gz = |l: usize| -zr + l as f32 * voxel;
+        let mut verts: Vec<[f32; 3]> = Vec::new();
+        let mut ids: std::collections::HashMap<u64, u32> = std::collections::HashMap::new();
+        let mut quads: Vec<[u32; 4]> = Vec::new();
+        let chunk = 48usize;
+        let mut y0 = 0usize;
+        while y0 + 1 < ny {
+            let rows = (chunk + 2).min(ny - y0);
+            // the field on this slab of grid points, skipping empty columns
+            let mut f = vec![f32::MAX; nx * rows * nz];
+            rt::par_rows(&mut f, nx * nz, |r0, band| {
+                for (jj, row) in band.chunks_mut(nx * nz).enumerate() {
+                    let y = gy(y0 + r0 + jj);
+                    for i in 0..nx {
+                        let x = gx(i);
+                        if scene.cell(x, y).is_none() {
+                            continue;
+                        }
+                        let col = &mut row[i * nz..(i + 1) * nz];
+                        for (l, v) in col.iter_mut().enumerate() {
+                            *v = scene.sdf(v3(x, y, gz(l)));
+                        }
+                    }
+                }
+            });
+            let at = |i: usize, j: usize, l: usize| f[(j * nx + i) * nz + l];
+            // a vertex in every cell the surface passes through
+            let mut cell_vertex = |i: usize, j: usize, l: usize, verts: &mut Vec<[f32; 3]>| -> Option<u32> {
+                let key = ((i as u64) << 42) | (((y0 + j) as u64) << 21) | l as u64;
+                if let Some(&v) = ids.get(&key) {
+                    return Some(v);
+                }
+                let mut c = [[0.0f32; 3]; 8];
+                let mut v = [0.0f32; 8];
+                for n in 0..8 {
+                    let (a, b, d) = (n & 1, n >> 1 & 1, n >> 2 & 1);
+                    v[n] = at(i + a, j + b, l + d);
+                    c[n] = [a as f32, b as f32, d as f32];
+                }
+                let (mut sum, mut cnt) = ([0.0f32; 3], 0);
+                for (a, b) in [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)] {
+                    if (v[a] < 0.0) != (v[b] < 0.0) {
+                        let t = v[a] / (v[a] - v[b]);
+                        for q in 0..3 {
+                            sum[q] += c[a][q] + (c[b][q] - c[a][q]) * t;
+                        }
+                        cnt += 1;
+                    }
+                }
+                if cnt == 0 {
+                    return None;
+                }
+                let p = [
+                    gx(i) + sum[0] / cnt as f32 * voxel,
+                    gy(y0 + j) + sum[1] / cnt as f32 * voxel,
+                    gz(l) + sum[2] / cnt as f32 * voxel,
+                ];
+                let id = verts.len() as u32;
+                verts.push(p);
+                ids.insert(key, id);
+                Some(id)
+            };
+            // quads across every grid edge the surface crosses; this slab owns
+            // point rows 1..=chunk (row 0 belongs to the previous slab)
+            let last = rows - 1;
+            for j in 1..=last.min(chunk) {
+                for i in 1..nx - 1 {
+                    for l in 1..nz - 1 {
+                        let v0 = at(i, j, l);
+                        let inside = v0 < 0.0;
+                        // edge along x to (i+1, j, l): cells around it in y, z
+                        let mut quad = |a: (usize, usize, usize), b: (usize, usize, usize), c: (usize, usize, usize), d: (usize, usize, usize), flip: bool, verts: &mut Vec<[f32; 3]>, quads: &mut Vec<[u32; 4]>| {
+                            let q = [a, b, c, d].map(|(x, y, z)| cell_vertex(x, y, z, verts));
+                            if let [Some(a), Some(b), Some(c), Some(d)] = q {
+                                quads.push(if flip { [a, d, c, b] } else { [a, b, c, d] });
+                            }
+                        };
+                        if i + 1 < nx && (at(i + 1, j, l) < 0.0) != inside {
+                            quad((i, j - 1, l - 1), (i, j, l - 1), (i, j, l), (i, j - 1, l), inside, &mut verts, &mut quads);
+                        }
+                        if j + 1 <= last && (at(i, j + 1, l) < 0.0) != inside {
+                            quad((i - 1, j, l - 1), (i - 1, j, l), (i, j, l), (i, j, l - 1), inside, &mut verts, &mut quads);
+                        }
+                        if l + 1 < nz && (at(i, j, l + 1) < 0.0) != inside {
+                            quad((i - 1, j - 1, l), (i, j - 1, l), (i, j, l), (i - 1, j, l), inside, &mut verts, &mut quads);
+                        }
+                    }
+                }
+            }
+            // forget vertices of cells no later slab can reach
+            ids.retain(|k, _| ((k >> 21) & 0x1f_ffff) as usize + 1 >= y0 + chunk);
+            y0 += chunk;
+        }
+        let mut out = format!(
+            "ply\nformat binary_little_endian 1.0\nelement vertex {}\nproperty float x\nproperty float y\nproperty float z\nelement face {}\nproperty list uchar int vertex_indices\nend_header\n",
+            verts.len(),
+            quads.len()
+        )
+        .into_bytes();
+        for v in &verts {
+            for c in v {
+                out.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        for q in &quads {
+            out.push(4);
+            for c in q {
+                out.extend_from_slice(&(*c as i32).to_le_bytes());
+            }
+        }
+        (out, (0.0, 0.0, w, h))
     }
 
     /// Scale by `k` about the origin, then move by (dx, dy).

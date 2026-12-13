@@ -1,2 +1,8 @@
 /target
 *.bmp
+# intermediates of the offline art renders (art-src/render-all.sh)
+/art-src/*.ply
+/art-src/*.json
+/art-src/*.png
+/art-src/*.log
+/art-src/dims.txt

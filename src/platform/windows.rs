@@ -827,6 +827,8 @@ pub fn run(mut app: App, mut want_settings: bool) {
             Some((app.prewarm(&monitors()), true))
         };
         refresh_autostart();
+        // clean copies of the theme art, for use anywhere else
+        std::thread::spawn(crate::plates::export_clean);
         if !crate::config::settings_path().exists() {
             // first run: show the settings so people know they are there
             app.set("welcomed", toml::Value::Boolean(true));
@@ -882,6 +884,10 @@ pub fn run(mut app: App, mut want_settings: bool) {
                     if let Some(w) = settings.as_mut() {
                         w.refresh();
                     }
+                }
+                Some(Action::OpenRenders) => {
+                    crate::plates::export_clean();
+                    open_path(&crate::plates::folder().to_string_lossy());
                 }
                 Some(Action::OpenCards) => {
                     let d = crate::config::cards_dir(&app.cfg);

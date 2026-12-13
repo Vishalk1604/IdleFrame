@@ -8,6 +8,7 @@ mod layout;
 mod liquid;
 mod metal;
 mod rt;
+mod plates;
 mod platform;
 mod render;
 mod selfpower;
@@ -455,6 +456,35 @@ fn main() {
                 log(&format!("writing {}: {e}", p.display()));
             }
             println!("{}", p.display());
+        }
+        return;
+    }
+
+    // developer tool: the chrome pieces' strokes, for the offline renders
+    if let Some(dir) = arg_value(&args, "--dump-art") {
+        let dir = std::path::Path::new(&dir);
+        let _ = std::fs::create_dir_all(dir);
+        let seed = 1920u32.wrapping_mul(31) ^ 1080u32.wrapping_mul(17);
+        let [tl, tr] = sigil::thorns(3840.0, 2160.0, seed as u64);
+        let pieces = if args.iter().any(|a| a == "--height-only") { vec![] } else { vec![("sigil", sigil::crest(seed as u64)), ("seraph", sigil::wings(seed as u64)), ("nova", sigil::nova(seed as u64)), ("thorn-left", tl), ("thorn-right", tr)] };
+        for (name, m) in pieces {
+            let p = dir.join(format!("{name}.json"));
+            if let Err(e) = std::fs::write(&p, m.to_json()) {
+                eprintln!("{}: {e}", p.display());
+            }
+            let t0 = std::time::Instant::now();
+            let long: f32 = arg_value(&args, "--long").and_then(|v| v.parse().ok()).unwrap_or(2400.0);
+            let (ply, (_, _, w, h)) = m.mesh_ply(long, 1.0);
+            let _ = std::fs::write(dir.join(format!("{name}.ply")), &ply);
+            println!("{} {}x{} mesh {} MB in {} ms", p.display(), w, h, ply.len() / 1_000_000, t0.elapsed().as_millis());
+        }
+        for (name, sheet) in [("liquid", true), ("mercury", false)] {
+            let n = 4096;
+            let (hm, amp) = liquid::heightmap(sheet, n, 1920u32.wrapping_mul(31) ^ 1080u32.wrapping_mul(17));
+            let img: image::ImageBuffer<image::Luma<u16>, Vec<u16>> = image::ImageBuffer::from_raw(n as u32, n as u32, hm).unwrap();
+            let p = dir.join(format!("{name}-height.png"));
+            let _ = img.save(&p);
+            println!("{} height {amp}", p.display());
         }
         return;
     }

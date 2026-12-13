@@ -280,7 +280,7 @@ pub fn accent_color(name: &str) -> u32 {
 }
 
 /// Bump when the ray-traced art changes, so old cached renders are dropped.
-const ART_VERSION: u32 = 3;
+const ART_VERSION: u32 = 4;
 
 /// Paint the scene. `moon_age` is the real lunar phase (0..1).
 /// The ray-traced scenes take seconds, so they come from the disk cache when
@@ -414,25 +414,35 @@ fn paint_scene(t: &Theme, cv: &mut Canvas, l: &MonitorLayout, moon_age: f32) {
         Scene::Sigil | Scene::Seraph | Scene::Nova => {
             art::sky(cv, full, 3.0, 9.0, seed);
             art::stars(cv, full, 0.16, seed as u64, None);
-            let (mut m, pref, cap, glints) = match t.scene {
-                Scene::Sigil => (crate::sigil::crest(seed as u64), (0.5, 0.56), 0.80, 5),
-                Scene::Seraph => (crate::sigil::wings(seed as u64), (0.5, 0.46), 0.70, 6),
-                _ => (crate::sigil::nova(seed as u64), (0.5, 0.52), 0.80, 6),
+            // the piece's shape decides where it fits; the picture is the
+            // path-traced render of that same piece
+            let ps = 1920u32.wrapping_mul(31) ^ 1080u32.wrapping_mul(17);
+            let (mut m, name, pref, cap, glints) = match t.scene {
+                Scene::Sigil => (crate::sigil::crest(ps as u64), "sigil.png", (0.5, 0.56), 0.80, 4),
+                Scene::Seraph => (crate::sigil::wings(ps as u64), "seraph.png", (0.5, 0.46), 0.70, 5),
+                _ => (crate::sigil::nova(ps as u64), "nova.png", (0.5, 0.52), 0.80, 5),
             };
             fit_art(&mut m, l, pref, cap);
-            let mut look = crate::metal::Look::new(seed as u64);
-            look.glints = glints;
-            m.render(cv, look);
+            let (x0, y0, x1, y1) = m.bounds();
+            crate::plates::piece(cv, name, (x0, y0, x1 - x0, y1 - y0), glints, seed as u64);
         }
-        Scene::Liquid => crate::liquid::sheet(cv, l, seed),
-        Scene::Mercury => crate::liquid::draw(cv, l, seed),
+        Scene::Liquid | Scene::Mercury => {
+            crate::plates::plate(cv, if t.scene == Scene::Liquid { "liquid.jpg" } else { "mercury.jpg" });
+            crate::plates::calm(cv, l, 0.82);
+        }
         Scene::Thorn => {
             art::sky(cv, full, 3.0, 8.0, seed);
             art::stars(cv, full, 0.12, seed as u64, None);
-            for (i, m) in crate::sigil::thorns(l.w as f32, l.h as f32, seed as u64).iter().enumerate() {
-                let mut look = crate::metal::Look::new(seed as u64 + i as u64);
-                look.glints = 4;
-                m.render(cv, look);
+            // the vines were rendered for a 3840 x 2160 screen; scale them to
+            // this one, each kept against its own edge
+            let ps = 1920u32.wrapping_mul(31) ^ 1080u32.wrapping_mul(17);
+            let (w, h) = (l.w as f32, l.h as f32);
+            let s = (h / 2160.0).min(w / 3840.0 * 1.7);
+            let dy = (h - 2160.0 * s) / 2.0;
+            for (i, (m, name)) in crate::sigil::thorns(3840.0, 2160.0, ps as u64).iter().zip(["thorn-left.png", "thorn-right.png"]).enumerate() {
+                let (x0, y0, x1, y1) = m.bounds();
+                let x = if i == 0 { x0 * s } else { w - (3840.0 - x0) * s };
+                crate::plates::piece(cv, name, (x, y0 * s + dy, (x1 - x0) * s, (y1 - y0) * s), 3, seed as u64 + i as u64);
             }
         }
         Scene::Mono => {
