@@ -5,7 +5,12 @@
 * **Linux (X11):** `idleframe-linux-x86_64.tar.gz`. Compiled and render-tested in CI, not yet
   tried on a real desktop.
 
-## What's new in 0.5.0
+## What's new in 0.5.1
+
+* **Liquid is sharp everywhere.** The sheet is re-rendered as a true mirror lit by narrow strip
+  lights, without the wide flat swells that reflected the lights as soft, out-of-focus patches.
+
+## 0.5.0
 
 * **Path-traced art.** The chrome pieces (sigil, seraph, nova, thorn) and both liquid themes are now
   rendered in Blender Cycles on an RTX GPU with OptiX: hundreds of samples a pixel, denoised, so

@@ -101,9 +101,11 @@ pub fn heightmap(sheet: bool, n: usize, seed: u32) -> (Vec<u16>, f32) {
                 for (i, o) in row.iter_mut().enumerate() {
                     let x = i as f32;
                     let v = flow.at(x * unit, y * unit);
-                    let swell = 0.45 + 0.8 * (fbm(x * unit * 1.3 + 17.0, y * unit * 1.3, seed ^ 0x2b, 2) + 0.5).clamp(0.0, 1.0);
+                    // no wide flat swells: they mirror the lights as soft,
+                    // out-of-focus blobs
+                    let swell = 0.75 + 0.25 * (fbm(x * unit * 1.3 + 17.0, y * unit * 1.3, seed ^ 0x2b, 2) + 0.5).clamp(0.0, 1.0);
                     let ph = v * 2.8 * std::f32::consts::TAU;
-                    *o = (0.5 + 0.5 * ph.sin()) * swell / 1.25;
+                    *o = (0.5 + 0.5 * ph.sin()) * swell;
                 }
             }
         });

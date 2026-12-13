@@ -280,7 +280,7 @@ pub fn accent_color(name: &str) -> u32 {
 }
 
 /// Bump when the ray-traced art changes, so old cached renders are dropped.
-const ART_VERSION: u32 = 4;
+const ART_VERSION: u32 = 5;
 
 /// Paint the scene. `moon_age` is the real lunar phase (0..1).
 /// The ray-traced scenes take seconds, so they come from the disk cache when
@@ -428,7 +428,7 @@ fn paint_scene(t: &Theme, cv: &mut Canvas, l: &MonitorLayout, moon_age: f32) {
         }
         Scene::Liquid | Scene::Mercury => {
             crate::plates::plate(cv, if t.scene == Scene::Liquid { "liquid.jpg" } else { "mercury.jpg" });
-            crate::plates::calm(cv, l, 0.82);
+            crate::plates::calm(cv, l, 0.9);
         }
         Scene::Thorn => {
             art::sky(cv, full, 3.0, 8.0, seed);

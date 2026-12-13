@@ -23,7 +23,7 @@ img.colorspace_settings.name = "Non-Color"
 n = img.size[0]
 k = 10.0 / n  # scene units per height-map pixel
 
-bpy.ops.mesh.primitive_grid_add(x_subdivisions=2400, y_subdivisions=2400, size=10.0)
+bpy.ops.mesh.primitive_grid_add(x_subdivisions=3200, y_subdivisions=3200, size=10.0)
 plate = bpy.context.view_layer.objects.active
 tex = bpy.data.textures.new("h", "IMAGE")
 tex.image = img
@@ -49,7 +49,7 @@ def principled(name, color, metallic, rough):
     return m, b
 
 if kind == "liquid":
-    mat, _ = principled("silver", (0.93, 0.92, 0.90, 1), 1.0, 0.09)
+    mat, _ = principled("silver", (0.93, 0.92, 0.90, 1), 1.0, 0.025)
 else:
     # silver where the height map rises, still black liquid elsewhere
     mat = bpy.data.materials.new("mercury")
@@ -96,6 +96,9 @@ ramp = nt.nodes.new("ShaderNodeValToRGB")
 cr = ramp.color_ramp
 cr.interpolation = "EASE"
 stops = [(0.0, 0.0), (0.5, 0.0), (0.53, 0.6), (0.6, 0.03), (0.8, 0.004), (1.0, 0.006)]
+if kind == "liquid":
+    # a little more dim fill so the folds keep some body between the lines
+    stops = [(0.0, 0.0), (0.5, 0.0), (0.53, 0.6), (0.6, 0.05), (0.8, 0.02), (1.0, 0.035)]
 if kind == "mercury":
     # a brighter sky overhead: the ribbons' tops mirror it as silver, while
     # the black liquid reflects only a few percent of it
@@ -119,9 +122,17 @@ def softbox(name, loc, size, power, rot):
     scene.collection.objects.link(o)
     o.visible_camera = False
 
-softbox("key", (-7, 8, 7), (10, 3), 3200, (math.radians(-45), math.radians(-35), 0))
-softbox("strip", (9, -2, 5), (1.0, 14), 1400, (0, math.radians(60), 0))
-softbox("back", (2, -10, 4), (14, 1.5), 900, (math.radians(65), 0, 0))
+if kind == "liquid":
+    # narrow strip lights: on a mirror they draw crisp bright lines, where
+    # broad softboxes would spread into soft, out-of-focus patches
+    softbox("key", (-7, 8, 7), (12, 0.5), 1500, (math.radians(-45), math.radians(-35), 0))
+    softbox("key2", (-5, 9, 6), (12, 0.25), 700, (math.radians(-50), math.radians(-30), 0))
+    softbox("strip", (9, -2, 5), (0.35, 14), 900, (0, math.radians(60), 0))
+    softbox("back", (2, -10, 4), (14, 0.4), 600, (math.radians(65), 0, 0))
+else:
+    softbox("key", (-7, 8, 7), (10, 3), 3200, (math.radians(-45), math.radians(-35), 0))
+    softbox("strip", (9, -2, 5), (1.0, 14), 1400, (0, math.radians(60), 0))
+    softbox("back", (2, -10, 4), (14, 1.5), 900, (math.radians(65), 0, 0))
 
 
 cam = bpy.data.cameras.new("c")
@@ -141,7 +152,7 @@ r.image_settings.file_format = "PNG"
 r.image_settings.color_mode = "RGB"
 scene.view_settings.view_transform = "AgX"
 scene.view_settings.look = "AgX - Medium High Contrast"
-scene.view_settings.exposure = 0.4
+scene.view_settings.exposure = 0.4 if kind == "mercury" else 0.6
 c = scene.cycles
 c.device = "GPU"
 prefs = bpy.context.preferences.addons["cycles"].preferences
