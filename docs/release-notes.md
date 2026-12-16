@@ -5,7 +5,16 @@
 * **Linux (X11):** `idleframe-linux-x86_64.tar.gz`. Compiled and render-tested in CI, not yet
   tried on a real desktop.
 
-## What's new in 0.7.0
+## What's new in 0.7.1
+
+* **No more sideways ghost pointer after turning a screen.** Some GPU drivers leave the mouse on a
+  screen that was just turned between portrait and landscape as if it still had the old shape.
+  A display mode switch now turns that screen off and on again as part of the switch, and reloads
+  the pointer. For when it happens anyway (after using Windows Settings, say), the tray menu has
+  *Display mode › Reset screens*.
+* **Switching stays.** No more 15-second "keep these settings?" countdown.
+
+## 0.7.0
 
 * **Display modes.** The settings window has a new *Display* tab (next to *Wallpaper*) that saves
   the ways you set up your screens and switches between them in one click: which screens are on,
@@ -13,7 +22,6 @@
   resolution, refresh rate and HDR, offering only what each screen supports.
 * **Tray shortcuts.** *Display mode* in the tray menu lists your saved modes and ticks the one in
   use.
-* Switching from the settings window goes back after 15 seconds unless you press *Keep*.
 
 ## 0.6.1
 

@@ -116,9 +116,6 @@ pub struct SettingsWindow {
     next_display_read: std::time::Instant,
 }
 
-/// How long a newly switched layout waits for "Keep" before going back.
-const KEEP_SECS: u64 = 15;
-
 impl SettingsWindow {
     /// Create the window centred on the monitor the mouse is on.
     pub unsafe fn open(hinst: HINSTANCE) -> Option<SettingsWindow> {
@@ -225,19 +222,13 @@ impl SettingsWindow {
         DIRTY.with(|d| d.set(true));
     }
 
-    /// Switch the screens, then wait for "Keep" before the old layout comes back.
+    /// Switch the screens.
     unsafe fn switch_display(&mut self, p: crate::display::Profile) {
-        let before = super::display::current().map(|c| c.0);
+        // the new layout stays: no "keep?" question
         let d = &mut self.ui.disp;
         match super::display::apply(&p) {
             Ok(()) => {
                 d.status = format!("Switched to \"{}\".", p.name);
-                if let Some(b) = before {
-                    if !crate::display::same_layout(&b, &p) {
-                        self.revert = Some((b, std::time::Instant::now() + std::time::Duration::from_secs(KEEP_SECS)));
-                        self.ui.disp.pending = Some(KEEP_SECS as u32);
-                    }
-                }
             }
             Err(e) => d.status = format!("Couldn't switch: {e}."),
         }

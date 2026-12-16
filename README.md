@@ -42,8 +42,12 @@ layout*. Then, per mode, you can:
 * pick the main screen, the orientation (landscape, portrait, or either flipped), the resolution
   and refresh rate from what that screen offers, and HDR where the screen has it.
 
-Switching from the window asks whether to keep the new layout and goes back after 15 seconds
-if you don't answer, like Windows does. Modes are kept in `displays.toml` next to the settings,
+A switch stays as it is, with no "keep these settings?" question. Some GPU drivers (through
+Windows Settings too) leave the mouse on a screen that was just turned portrait or landscape as
+if it still had its old shape: the pointer drawn sideways and clicks landing in the wrong place.
+IdleFrame turns such a screen off and back on as part of the switch, which brings it back fresh,
+and reloads the pointer. If it ever happens anyway (after switching in Windows Settings, say),
+*Display mode › Reset screens* in the tray menu does the same in place. Modes are kept in `displays.toml` next to the settings,
 and screens are recognised by their device, so a mode still finds them after a reboot.
 
 ## Themes

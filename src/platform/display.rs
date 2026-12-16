@@ -193,7 +193,79 @@ pub fn check(p: &Profile) -> Result<(), String> {
     set(p, true)
 }
 
+/// Windows (with some GPU drivers, through Settings too) can leave the mouse
+/// on a screen that was just turned from portrait to landscape or back as if
+/// it still had the old shape: the pointer drawn sideways and clicks landing
+/// where the old screen would be. A screen that is switched off and on again
+/// comes back fresh, so a screen whose orientation changes is first taken
+/// out of the layout for a moment, then put back the new way round; and the
+/// pointer is reloaded at the end.
 fn set(p: &Profile, dry: bool) -> Result<(), String> {
+    if dry {
+        return set_once(p, true);
+    }
+    if let Some((before, _)) = current() {
+        let turned: Vec<&str> = p
+            .outputs
+            .iter()
+            .filter(|o| o.enabled)
+            .filter(|o| before.outputs.iter().any(|b| b.enabled && b.key == o.key && b.rotation != o.rotation))
+            .map(|o| o.key.as_str())
+            .collect();
+        if !turned.is_empty() {
+            let mut step = before.clone();
+            for o in step.outputs.iter_mut() {
+                if turned.contains(&o.key.as_str()) {
+                    o.enabled = false;
+                    o.primary = false;
+                }
+            }
+            if step.outputs.iter().any(|o| o.enabled) {
+                let _ = set_once(&step, false);
+                std::thread::sleep(std::time::Duration::from_millis(600));
+            }
+        }
+    }
+    let r = set_once(p, false);
+    unsafe { refresh_pointer() };
+    r
+}
+
+/// Reload the pointer and put it on the main screen, so it is drawn and
+/// placed for the screens as they are now.
+unsafe fn refresh_pointer() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ClipCursor, SetCursorPos, SystemParametersInfoW, SPI_SETCURSORS};
+    ClipCursor(std::ptr::null());
+    SystemParametersInfoW(SPI_SETCURSORS, 0, std::ptr::null_mut(), 0);
+    let (w, h) = (
+        windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics(windows_sys::Win32::UI::WindowsAndMessaging::SM_CXSCREEN),
+        windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics(windows_sys::Win32::UI::WindowsAndMessaging::SM_CYSCREEN),
+    );
+    SetCursorPos(w / 2, h / 2);
+}
+
+/// Fix a stuck pointer in place: turn every screen but the main one off and
+/// on again in the layout they are in now, then reload the pointer.
+pub fn reset() -> Result<(), String> {
+    let (now, _) = current().ok_or("couldn't read the display layout")?;
+    let mut step = now.clone();
+    let mut any = false;
+    for o in step.outputs.iter_mut() {
+        if o.enabled && !o.primary {
+            o.enabled = false;
+            any = true;
+        }
+    }
+    if any {
+        set_once(&step, false)?;
+        std::thread::sleep(std::time::Duration::from_millis(600));
+    }
+    let r = set_once(&now, false);
+    unsafe { refresh_pointer() };
+    r
+}
+
+fn set_once(p: &Profile, dry: bool) -> Result<(), String> {
     let mut p = p.clone();
     crate::display::normalize(&mut p);
     let on: Vec<&Output> = p.outputs.iter().filter(|o| o.enabled).collect();

@@ -491,6 +491,31 @@ fn main() {
     if args.iter().any(|a| a == "--displays") {
         // show the display layout as IdleFrame reads it
         match platform::display::current() {
+            Some((p, _)) if args.iter().any(|a| a == "--flip-test") => {
+                // developer check: turn the side screen landscape and back
+                let orig = p.clone();
+                let mut q = p.clone();
+                for o in q.outputs.iter_mut().filter(|o| o.enabled && !o.primary) {
+                    o.rotation = if o.rotation == 0 { 90 } else { 0 };
+                    o.y = 0;
+                }
+                display::normalize(&mut q);
+                let t = std::time::Instant::now();
+                println!("flip: {:?} in {} ms", platform::display::apply(&q), t.elapsed().as_millis());
+                std::thread::sleep(std::time::Duration::from_secs(4));
+                let now = platform::display::current().map(|c| c.0);
+                println!("now matches: {}", now.as_ref().is_some_and(|n| display::same_layout(n, &q)));
+                if let Some(n) = &now {
+                    for o in &n.outputs {
+                        println!("  {} on {} at {},{} {}x{} rot {} {} Hz", o.name, o.enabled, o.x, o.y, o.width, o.height, o.rotation, o.hz);
+                    }
+                }
+                let t = std::time::Instant::now();
+                println!("back: {:?} in {} ms", platform::display::apply(&orig), t.elapsed().as_millis());
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                let now = platform::display::current().map(|c| c.0);
+                println!("back matches: {}", now.as_ref().is_some_and(|n| display::same_layout(n, &orig)));
+            }
             Some((p, _)) if args.iter().any(|a| a == "--reapply") => {
                 // developer check: set the layout it's already in
                 // developer check: would Windows take some other layouts?

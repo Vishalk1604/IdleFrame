@@ -71,6 +71,7 @@ const ID_UPDATES: usize = 6;
 const ID_THEME0: usize = 100;
 const ID_DISPLAY0: usize = 200;
 const ID_DISPLAY_TAB: usize = 7;
+const ID_DISPLAY_RESET: usize = 8;
 
 const RELEASES_URL: &str = "https://github.com/Vishalk1604/IdleFrame/releases";
 
@@ -219,6 +220,7 @@ unsafe fn tray_menu(hwnd: HWND) -> usize {
     if !modes.profiles.is_empty() {
         sep(dsub);
     }
+    item(dsub, 0, ID_DISPLAY_RESET, "Reset screens (fixes a stuck or sideways pointer)");
     item(dsub, 0, ID_DISPLAY_TAB, "Set up display modes…");
     let dl = wide("Display mode");
     AppendMenuW(menu, MF_POPUP, dsub as usize, dl.as_ptr());
@@ -890,6 +892,12 @@ pub fn run(mut app: App, mut want_settings: bool) {
             let mut action = settings.as_mut().and_then(|w| w.take_click());
             match COMMAND.with(|c| c.replace(0)) {
                 ID_SETTINGS => want_settings = true,
+                ID_DISPLAY_RESET => {
+                    if let Err(e) = super::display::reset() {
+                        crate::log(&format!("reset screens: {e}"));
+                        notify(host, "Couldn't reset the screens", &e);
+                    }
+                }
                 ID_DISPLAY_TAB => {
                     want_settings = true;
                     want_tab = Some(1);
