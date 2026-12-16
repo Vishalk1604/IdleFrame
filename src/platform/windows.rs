@@ -69,6 +69,8 @@ const ID_AUTOSTART: usize = 4;
 const ID_CARDS: usize = 5;
 const ID_UPDATES: usize = 6;
 const ID_THEME0: usize = 100;
+const ID_DISPLAY0: usize = 200;
+const ID_DISPLAY_TAB: usize = 7;
 
 const RELEASES_URL: &str = "https://github.com/Vishalk1604/IdleFrame/releases";
 
@@ -206,6 +208,20 @@ unsafe fn tray_menu(hwnd: HWND) -> usize {
     }
     let tl = wide("Theme");
     AppendMenuW(menu, MF_POPUP, sub as usize, tl.as_ptr());
+    // saved display modes, one click each
+    let dsub = CreatePopupMenu();
+    let modes = crate::display::Displays::load();
+    let now = super::display::current().map(|c| c.0);
+    let active = now.as_ref().and_then(|n| modes.matching(n));
+    for (i, p) in modes.profiles.iter().enumerate().take(50) {
+        item(dsub, check(Some(i) == active), ID_DISPLAY0 + i, &p.name);
+    }
+    if !modes.profiles.is_empty() {
+        sep(dsub);
+    }
+    item(dsub, 0, ID_DISPLAY_TAB, "Set up display modes…");
+    let dl = wide("Display mode");
+    AppendMenuW(menu, MF_POPUP, dsub as usize, dl.as_ptr());
     sep(menu);
     item(menu, check(st.paused), ID_PAUSE, "Pause updates");
     item(menu, check(autostart_enabled()), ID_AUTOSTART, "Start with Windows");
@@ -288,6 +304,22 @@ unsafe fn add_tray(hwnd: HWND) {
     let tip = wide("IdleFrame");
     nid.szTip[..tip.len()].copy_from_slice(&tip);
     Shell_NotifyIconW(NIM_ADD, &nid);
+}
+
+/// A balloon from the tray icon.
+unsafe fn notify(hwnd: HWND, title: &str, text: &str) {
+    let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+    nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+    nid.hWnd = hwnd;
+    nid.uID = 1;
+    nid.uFlags = NIF_INFO;
+    let t = wide(title);
+    let n = t.len().min(nid.szInfoTitle.len());
+    nid.szInfoTitle[..n].copy_from_slice(&t[..n]);
+    let b = wide(text);
+    let n = b.len().min(nid.szInfo.len() - 1);
+    nid.szInfo[..n].copy_from_slice(&b[..n]);
+    Shell_NotifyIconW(NIM_MODIFY, &nid);
 }
 
 unsafe fn remove_tray(hwnd: HWND) {
@@ -838,6 +870,7 @@ pub fn run(mut app: App, mut want_settings: bool) {
         let mut settings: Option<SettingsWindow> = None;
         let mut paused = false;
         let mut restyle = false;
+        let mut want_tab: Option<u8> = None;
         let mut hover: Option<(usize, Widget, f32)> = None;
         let mut last_mons = monitors();
         let mut next_mon_check = Instant::now() + Duration::from_secs(5);
@@ -857,6 +890,19 @@ pub fn run(mut app: App, mut want_settings: bool) {
             let mut action = settings.as_mut().and_then(|w| w.take_click());
             match COMMAND.with(|c| c.replace(0)) {
                 ID_SETTINGS => want_settings = true,
+                ID_DISPLAY_TAB => {
+                    want_settings = true;
+                    want_tab = Some(1);
+                }
+                c if (ID_DISPLAY0..ID_DISPLAY0 + 50).contains(&c) => {
+                    let modes = crate::display::Displays::load();
+                    if let Some(p) = modes.profiles.get(c - ID_DISPLAY0) {
+                        if let Err(e) = super::display::apply(p) {
+                            crate::log(&format!("display mode \"{}\": {e}", p.name));
+                            notify(host, "Couldn't switch display mode", &format!("{}: {e}", p.name));
+                        }
+                    }
+                }
                 ID_QUIT => action = Some(Action::Quit),
                 ID_PAUSE => paused = !paused,
                 ID_AUTOSTART => action = Some(Action::Autostart(!autostart_enabled())),
@@ -903,12 +949,17 @@ pub fn run(mut app: App, mut want_settings: bool) {
                 Some(Action::Quit) => {
                     DestroyWindow(host);
                 }
+                // handled inside the settings window
+                Some(Action::Tab(_) | Action::Ui(_) | Action::ApplyDisplay(_) | Action::KeepDisplay | Action::RevertDisplay) => {}
                 None => {}
             }
             if std::mem::take(&mut want_settings) {
                 match settings.as_ref() {
                     Some(w) if !w.closed() => w.focus(),
                     _ => settings = SettingsWindow::open(hinst),
+                }
+                if let (Some(t), Some(w)) = (want_tab.take(), settings.as_mut()) {
+                    w.show_tab(t);
                 }
             }
             if settings.as_ref().is_some_and(|w| w.closed()) {

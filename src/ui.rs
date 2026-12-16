@@ -22,14 +22,22 @@ pub enum Action {
     OpenConfig,
     Updates,
     Quit,
+    /// Switch between the Wallpaper (0) and Display (1) tabs.
+    Tab(u8),
+    /// Something the window handles itself (display modes being edited).
+    Ui(crate::ui_display::Ui),
+    /// Switch the screens to this layout, then ask whether to keep it.
+    ApplyDisplay(crate::display::Profile),
+    KeepDisplay,
+    RevertDisplay,
 }
 
-const BG: u32 = 0x0c0c0c;
-const CARD: u32 = 0x151515;
-const TEXT: u32 = 0xe2e2e2;
-const DIM: u32 = 0x8f8f8f;
-const FAINT: u32 = 0x5c5c5c;
-const TRACK: u32 = 0x262626;
+pub(crate) const BG: u32 = 0x0c0c0c;
+pub(crate) const CARD: u32 = 0x151515;
+pub(crate) const TEXT: u32 = 0xe2e2e2;
+pub(crate) const DIM: u32 = 0x8f8f8f;
+pub(crate) const FAINT: u32 = 0x5c5c5c;
+pub(crate) const TRACK: u32 = 0x262626;
 const TOGGLES: usize = 6;
 
 pub struct State {
@@ -38,6 +46,9 @@ pub struct State {
     knobs: [f32; TOGGLES],
     targets: [f32; TOGGLES],
     first: bool,
+    /// 0 wallpaper, 1 display.
+    pub tab: u8,
+    pub(crate) disp: crate::ui_display::DisplayTab,
 }
 
 /// A small render of a theme's scene, brightened so it reads at this size.
@@ -90,7 +101,7 @@ fn thumbnail(name: &str, w: i32, h: i32) -> Canvas {
 impl State {
     pub fn new() -> State {
         let icon = image::load_from_memory(include_bytes!("../assets/icon.png")).ok().map(|i| i.to_rgba8());
-        State { thumbs: vec![], icon, knobs: [0.0; TOGGLES], targets: [0.0; TOGGLES], first: true }
+        State { thumbs: vec![], icon, knobs: [0.0; TOGGLES], targets: [0.0; TOGGLES], first: true, tab: 0, disp: Default::default() }
     }
 
     /// Ease the toggle knobs; true while any is still moving.
@@ -113,7 +124,7 @@ impl State {
     }
 
     /// Draw the whole window at `s` device pixels per logical pixel.
-    pub fn draw(&mut self, cv: &mut Canvas, f: &mut Fonts, cfg: &Config, autostart: bool, mouse: Option<(i32, i32)>, s: f32) -> Vec<(Rect, Action)> {
+    pub fn draw(&mut self, cv: &mut Canvas, f: &mut Fonts, cfg: &Config, autostart: bool, mouse: Option<(i32, i32)>, pressed: bool, s: f32) -> Vec<(Rect, Action)> {
         let mut hits = Vec::new();
         let px = |v: f32| v * s;
         let rect = |x: f32, y: f32, w: f32, h: f32| Rect::new((x * s).round() as i32, (y * s).round() as i32, (w * s).round() as i32, (h * s).round() as i32);
@@ -134,6 +145,26 @@ impl State {
         let sub = format!("VERSION {}  ·  CHANGES APPLY RIGHT AWAY", env!("CARGO_PKG_VERSION"));
         f.draw(cv, Face::Mono, px(9.0), px(80.0), px(60.0), &sub, FAINT, px(1.2));
         cv.fill(rect(24.0, 78.0, WIDTH as f32 - 48.0, 1.0), TRACK);
+
+        // tabs
+        let all = rect(WIDTH as f32 - 24.0 - 250.0, 30.0, 250.0, 30.0);
+        cv.fill(all, TRACK);
+        for (i, t) in ["WALLPAPER", "DISPLAY"].iter().enumerate() {
+            let r = rect(WIDTH as f32 - 24.0 - 250.0 + i as f32 * 125.0, 30.0, 125.0, 30.0);
+            let pill = r.inset(px(3.0) as i32);
+            let on = self.tab == i as u8;
+            if on {
+                cv.fill(pill, accent);
+            } else if hot(r) {
+                cv.fill_alpha(pill, 0xffffff, 18);
+            }
+            f.draw_center(cv, Face::Mono, px(9.5), r.x as f32 + r.w as f32 / 2.0, r.y as f32 + px(19.0), t, if on { 0x0a0a0a } else { DIM }, px(1.4));
+            hits.push((r, Action::Tab(i as u8)));
+        }
+        if self.tab == 1 {
+            self.draw_display(cv, f, accent, mouse, pressed, s, &mut hits);
+            return hits;
+        }
 
         // themes
         let label = |f: &mut Fonts, cv: &mut Canvas, x: f32, y: f32, t: &str| {

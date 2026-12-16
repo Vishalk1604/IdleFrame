@@ -5,7 +5,17 @@
 * **Linux (X11):** `idleframe-linux-x86_64.tar.gz`. Compiled and render-tested in CI, not yet
   tried on a real desktop.
 
-## What's new in 0.6.1
+## What's new in 0.7.0
+
+* **Display modes.** The settings window has a new *Display* tab (next to *Wallpaper*) that saves
+  the ways you set up your screens and switches between them in one click: which screens are on,
+  where they sit (drag to arrange; they snap edge to edge and keep their offset), orientation,
+  resolution, refresh rate and HDR, offering only what each screen supports.
+* **Tray shortcuts.** *Display mode* in the tray menu lists your saved modes and ticks the one in
+  use.
+* Switching from the settings window goes back after 15 seconds unless you press *Keep*.
+
+## 0.6.1
 
 * **Liquid is dark again.** Fewer, larger, smoother folds with deep blacks between them, still
   sharp everywhere.

@@ -1,6 +1,6 @@
 [package]
 name = "idleframe"
-version = "0.6.1"
+version = "0.7.0"
 edition = "2021"
 description = "A minimal, low-overhead live system-stats wallpaper for Windows and Linux"
 license = "MIT"
@@ -17,6 +17,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 [target.'cfg(windows)'.dependencies]
 serde_json = "1"
 windows-sys = { version = "0.59", features = [
+  "Win32_Devices_Display",
   "Win32_Foundation",
   "Win32_Security",
   "Win32_Graphics_Gdi",

@@ -23,7 +23,28 @@ Click the tray icon, or run the exe again while it's running. Changes apply imme
 Theme, accent colour, widget size, left/right position, 12/24-hour clock, °C/°F, seconds, art
 card, start with Windows, smooth animation (value easing, hover highlight, theme cross-fade;
 paused on battery unless you turn *Calm on battery* off) and pausing while covered.
-Right-clicking the tray icon gives quick access to themes, *Pause updates* and *Quit*.
+Right-clicking the tray icon gives quick access to themes, display modes, *Pause updates* and
+*Quit*.
+
+### Display modes (Windows)
+
+The *Display* tab saves the ways you set up your screens and switches between them in one
+click, from the tab or from *Display mode* in the tray menu.
+
+![Display tab](docs/settings-display.png)
+
+Set your screens up in Windows (or start from how they are now) and press *Save current
+layout*. Then, per mode, you can:
+
+* drag the screens to arrange them, as in Windows Settings: they snap edge to edge, and keep
+  the offset you give them (a portrait screen sitting higher than the main one, say);
+* turn each screen on or off (a mode with only the second screen, for games);
+* pick the main screen, the orientation (landscape, portrait, or either flipped), the resolution
+  and refresh rate from what that screen offers, and HDR where the screen has it.
+
+Switching from the window asks whether to keep the new layout and goes back after 15 seconds
+if you don't answer, like Windows does. Modes are kept in `displays.toml` next to the settings,
+and screens are recognised by their device, so a mode still finds them after a reboot.
 
 ## Themes
 

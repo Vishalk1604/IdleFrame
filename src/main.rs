@@ -3,6 +3,8 @@
 mod art;
 mod canvas;
 mod config;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod display;
 mod font;
 mod layout;
 mod liquid;
@@ -16,6 +18,8 @@ mod sensors;
 mod sigil;
 mod theme;
 mod ui;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod ui_display;
 
 use canvas::Rect;
 use chrono::{Datelike, Timelike};
@@ -450,12 +454,67 @@ fn main() {
             // a picture of the settings window, at 150 %
             let s = 1.5;
             let mut cv = canvas::Canvas::new((ui::WIDTH as f32 * s) as i32, (ui::HEIGHT as f32 * s) as i32);
-            ui::State::new().draw(&mut cv, &mut app.fonts, &app.cfg, false, None, s);
+            ui::State::new().draw(&mut cv, &mut app.fonts, &app.cfg, false, None, false, s);
             let p = std::path::Path::new(&dir).join("settings.bmp");
             if let Err(e) = cv.save_bmp(&p) {
                 log(&format!("writing {}: {e}", p.display()));
             }
             println!("{}", p.display());
+            // and the Display tab, with the screens as they are and two
+            // example modes made from them
+            #[cfg(windows)]
+            if let Some((now, known)) = platform::display::current() {
+                let mut st = ui::State::new();
+                st.tab = 1;
+                let mut a = now.clone();
+                a.name = "Desk: portrait left".into();
+                let mut b = now.clone();
+                b.name = "Games: second screen only".into();
+                for o in &mut b.outputs {
+                    o.enabled = !o.primary;
+                    o.primary = o.enabled;
+                    o.rotation = 0;
+                    o.hdr = o.enabled;
+                }
+                st.disp.preview(now, known, vec![a, b]);
+                let mut cv = canvas::Canvas::new((ui::WIDTH as f32 * s) as i32, (ui::HEIGHT as f32 * s) as i32);
+                st.draw(&mut cv, &mut app.fonts, &app.cfg, false, None, false, s);
+                let p = std::path::Path::new(&dir).join("settings-display.bmp");
+                let _ = cv.save_bmp(&p);
+                println!("{}", p.display());
+            }
+        }
+        return;
+    }
+
+    #[cfg(windows)]
+    if args.iter().any(|a| a == "--displays") {
+        // show the display layout as IdleFrame reads it
+        match platform::display::current() {
+            Some((p, _)) if args.iter().any(|a| a == "--reapply") => {
+                // developer check: set the layout it's already in
+                // developer check: would Windows take some other layouts?
+                let mut q = p.clone();
+                println!("same: {:?}", platform::display::check(&q));
+                q.outputs[0].rotation = 0;
+                q.outputs[0].x = 1920;
+                q.outputs[0].y = 0;
+                println!("arzopa landscape right: {:?}", platform::display::check(&q));
+                q.outputs[1].enabled = false;
+                q.outputs[0].hz = 120.0;
+                println!("arzopa only 120 Hz: {:?}", platform::display::check(&q));
+                let mut r = p.clone();
+                r.outputs[0].enabled = false;
+                println!("built-in only: {:?}", platform::display::check(&r));
+                let _ = &p;
+            }
+            Some((p, known)) => {
+                println!("{}", toml::to_string_pretty(&p).unwrap_or_default());
+                for k in known {
+                    println!("{}: hdr {} modes {:?}", k.name, k.hdr, &k.modes[..k.modes.len().min(12)]);
+                }
+            }
+            None => println!("couldn't read the display layout"),
         }
         return;
     }

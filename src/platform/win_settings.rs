@@ -12,7 +12,7 @@ use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const CLASS: &str = "IdleFrameSettings";
@@ -24,6 +24,9 @@ thread_local! {
     static MOUSE: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
     static CLICK: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
     static DIRTY: Cell<bool> = const { Cell::new(false) };
+    static PRESSED: Cell<bool> = const { Cell::new(false) };
+    static CHARS: RefCell<Vec<char>> = const { RefCell::new(Vec::new()) };
+    static EDITING: Cell<bool> = const { Cell::new(false) };
     static CLOSED: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -57,12 +60,36 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             DIRTY.with(|d| d.set(true));
             0
         }
+        WM_LBUTTONDOWN => {
+            MOUSE.with(|m| m.set(Some(point(lp))));
+            PRESSED.with(|p| p.set(true));
+            SetCapture(hwnd);
+            DIRTY.with(|d| d.set(true));
+            0
+        }
         WM_LBUTTONUP => {
+            PRESSED.with(|p| p.set(false));
+            ReleaseCapture();
             CLICK.with(|c| c.set(Some(point(lp))));
+            DIRTY.with(|d| d.set(true));
             0
         }
         WM_KEYDOWN if wp == VK_ESCAPE as usize => {
-            DestroyWindow(hwnd);
+            if EDITING.with(|e| e.get()) {
+                CHARS.with(|c| c.borrow_mut().push('\u{1b}'));
+                DIRTY.with(|d| d.set(true));
+            } else {
+                DestroyWindow(hwnd);
+            }
+            0
+        }
+        WM_CHAR => {
+            if let Some(c) = char::from_u32(wp as u32) {
+                if c != '\u{1b}' {
+                    CHARS.with(|v| v.borrow_mut().push(c));
+                    DIRTY.with(|d| d.set(true));
+                }
+            }
             0
         }
         WM_DPICHANGED => {
@@ -84,7 +111,13 @@ pub struct SettingsWindow {
     ui: State,
     hits: Vec<(Rect, Action)>,
     autostart: bool,
+    /// After switching the screens: the layout to go back to, and when.
+    revert: Option<(crate::display::Profile, std::time::Instant)>,
+    next_display_read: std::time::Instant,
 }
+
+/// How long a newly switched layout waits for "Keep" before going back.
+const KEEP_SECS: u64 = 15;
 
 impl SettingsWindow {
     /// Create the window centred on the monitor the mouse is on.
@@ -141,7 +174,8 @@ impl SettingsWindow {
         CLOSED.with(|c| c.set(false));
         CLICK.with(|c| c.set(None));
         DIRTY.with(|d| d.set(true));
-        Some(SettingsWindow { hwnd, ui: State::new(), hits: vec![], autostart: super::windows::autostart_enabled() })
+        PRESSED.with(|p| p.set(false));
+        Some(SettingsWindow { hwnd, ui: State::new(), hits: vec![], autostart: super::windows::autostart_enabled(), revert: None, next_display_read: std::time::Instant::now() })
     }
 
     pub unsafe fn focus(&self) {
@@ -168,14 +202,104 @@ impl SettingsWindow {
         self.ui.moving()
     }
 
-    /// The action under a click since the last call, if any.
-    pub fn take_click(&mut self) -> Option<Action> {
+    /// Open on a tab (0 wallpaper, 1 display).
+    pub fn show_tab(&mut self, tab: u8) {
+        self.ui.tab = tab;
+        if tab == 1 {
+            self.read_display();
+        }
+        DIRTY.with(|d| d.set(true));
+    }
+
+    /// Read the screens' layout now, and remember what each can do.
+    fn read_display(&mut self) {
+        if let Some((now, known)) = super::display::current() {
+            let d = &mut self.ui.disp;
+            d.ensure_loaded();
+            if d.file.learn(&known) {
+                d.file.save();
+            }
+            d.now = Some(now);
+        }
+        self.next_display_read = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        DIRTY.with(|d| d.set(true));
+    }
+
+    /// Switch the screens, then wait for "Keep" before the old layout comes back.
+    unsafe fn switch_display(&mut self, p: crate::display::Profile) {
+        let before = super::display::current().map(|c| c.0);
+        let d = &mut self.ui.disp;
+        match super::display::apply(&p) {
+            Ok(()) => {
+                d.status = format!("Switched to \"{}\".", p.name);
+                if let Some(b) = before {
+                    if !crate::display::same_layout(&b, &p) {
+                        self.revert = Some((b, std::time::Instant::now() + std::time::Duration::from_secs(KEEP_SECS)));
+                        self.ui.disp.pending = Some(KEEP_SECS as u32);
+                    }
+                }
+            }
+            Err(e) => d.status = format!("Couldn't switch: {e}."),
+        }
+        self.read_display();
+        // the window may now be on a screen that moved or went off
+        self.focus();
+    }
+
+    unsafe fn go_back(&mut self) {
+        if let Some((b, _)) = self.revert.take() {
+            if let Err(e) = super::display::apply(&b) {
+                self.ui.disp.status = format!("Couldn't go back: {e}.");
+            } else {
+                self.ui.disp.status = "Went back to the layout before.".into();
+            }
+        }
+        self.ui.disp.pending = None;
+        self.read_display();
+    }
+
+    /// The action under a click since the last call, if any. Clicks the
+    /// window handles itself (tabs, editing display modes) return None.
+    pub unsafe fn take_click(&mut self) -> Option<Action> {
         let (x, y) = CLICK.with(|c| c.take())?;
-        self.hits.iter().find(|(r, _)| x >= r.x && x < r.right() && y >= r.y && y < r.bottom()).map(|h| h.1.clone())
+        let a = self.hits.iter().find(|(r, _)| x >= r.x && x < r.right() && y >= r.y && y < r.bottom()).map(|h| h.1.clone())?;
+        DIRTY.with(|d| d.set(true));
+        match a {
+            Action::Tab(t) => self.show_tab(t),
+            Action::Ui(u) => self.ui.disp.handle(u),
+            Action::ApplyDisplay(p) => self.switch_display(p),
+            Action::KeepDisplay => {
+                self.revert = None;
+                self.ui.disp.pending = None;
+                self.ui.disp.status = "Kept.".into();
+            }
+            Action::RevertDisplay => self.go_back(),
+            a => return Some(a),
+        }
+        None
     }
 
     /// Redraw if something changed.
     pub unsafe fn update(&mut self, app: &mut App) {
+        // typing (renaming a mode)
+        let chars: Vec<char> = CHARS.with(|c| std::mem::take(&mut *c.borrow_mut()));
+        for c in chars {
+            self.ui.disp.key(c);
+        }
+        EDITING.with(|e| e.set(self.ui.disp.editing.is_some()));
+        // the countdown after switching the screens
+        if let Some((_, at)) = &self.revert {
+            let left = at.saturating_duration_since(std::time::Instant::now()).as_secs_f32().ceil() as u32;
+            if left == 0 {
+                self.go_back();
+            } else if self.ui.disp.pending != Some(left) {
+                self.ui.disp.pending = Some(left);
+                DIRTY.with(|d| d.set(true));
+            }
+        }
+        if self.ui.tab == 1 && std::time::Instant::now() >= self.next_display_read && !PRESSED.with(|p| p.get()) {
+            self.read_display();
+        }
         let moved = self.ui.step();
         if !DIRTY.with(|d| d.replace(false)) && !moved {
             return;
@@ -187,7 +311,7 @@ impl SettingsWindow {
         }
         let s = (rc.right as f32 / WIDTH as f32).min(GetDpiForWindow(self.hwnd) as f32 / 96.0);
         let mut cv = Canvas::new(rc.right, rc.bottom);
-        self.hits = self.ui.draw(&mut cv, &mut app.fonts, &app.cfg, self.autostart, MOUSE.with(|m| m.get()), s);
+        self.hits = self.ui.draw(&mut cv, &mut app.fonts, &app.cfg, self.autostart, MOUSE.with(|m| m.get()), PRESSED.with(|p| p.get()), s);
         FRAME.with(|f| *f.borrow_mut() = Some(cv));
         InvalidateRect(self.hwnd, std::ptr::null(), 0);
         UpdateWindow(self.hwnd);
