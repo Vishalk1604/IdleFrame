@@ -22,6 +22,7 @@ const WM_MOUSELEAVE_: u32 = 0x02A3;
 thread_local! {
     static FRAME: RefCell<Option<Canvas>> = const { RefCell::new(None) };
     static MOUSE: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
+    static WHEEL: Cell<i32> = const { Cell::new(0) };
     static CLICK: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
     static DIRTY: Cell<bool> = const { Cell::new(false) };
     static PRESSED: Cell<bool> = const { Cell::new(false) };
@@ -48,6 +49,15 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             0
         }
         WM_ERASEBKGND => 1,
+        WM_MOUSEWHEEL => {
+            let (x,y) = point(lp);
+            let mut pt = POINT { x, y };
+            ScreenToClient(hwnd, &mut pt);
+            MOUSE.with(|m| m.set(Some((pt.x, pt.y))));
+            WHEEL.with(|d| d.set(d.get().saturating_add((wp >> 16) as i16 as i32)));
+            DIRTY.with(|d| d.set(true));
+            0
+        }
         WM_MOUSEMOVE => {
             MOUSE.with(|m| m.set(Some(point(lp))));
             DIRTY.with(|d| d.set(true));
@@ -170,6 +180,7 @@ impl SettingsWindow {
         SendMessageW(hwnd, WM_SETICON, ICON_SMALL as usize, load_icon(hinst, 16 * dx as i32 / 96) as LPARAM);
         CLOSED.with(|c| c.set(false));
         CLICK.with(|c| c.set(None));
+        WHEEL.with(|d| d.set(0));
         DIRTY.with(|d| d.set(true));
         PRESSED.with(|p| p.set(false));
         Some(SettingsWindow { hwnd, ui: State::new(), hits: vec![], autostart: super::windows::autostart_enabled(), revert: None, next_display_read: std::time::Instant::now() })
@@ -253,9 +264,13 @@ impl SettingsWindow {
     /// window handles itself (tabs, editing display modes) return None.
     pub unsafe fn take_click(&mut self) -> Option<Action> {
         let (x, y) = CLICK.with(|c| c.take())?;
+        if self.ui.gallery.dragging() {
+            return None;
+        }
         let a = self.hits.iter().find(|(r, _)| x >= r.x && x < r.right() && y >= r.y && y < r.bottom()).map(|h| h.1.clone())?;
         DIRTY.with(|d| d.set(true));
         match a {
+            Action::Category(category) => self.ui.gallery.select(category),
             Action::Tab(t) => self.show_tab(t),
             Action::Ui(u) => self.ui.disp.handle(u),
             Action::ApplyDisplay(p) => self.switch_display(p),
@@ -301,6 +316,10 @@ impl SettingsWindow {
             return;
         }
         let s = (rc.right as f32 / WIDTH as f32).min(GetDpiForWindow(self.hwnd) as f32 / 96.0);
+        let wheel = WHEEL.with(|d| d.take());
+        if wheel != 0 && self.ui.tab == 0 {
+            self.ui.gallery.wheel(wheel, MOUSE.with(|m| m.get()), s);
+        }
         let mut cv = Canvas::new(rc.right, rc.bottom);
         self.hits = self.ui.draw(&mut cv, &mut app.fonts, &app.cfg, self.autostart, MOUSE.with(|m| m.get()), PRESSED.with(|p| p.get()), s);
         FRAME.with(|f| *f.borrow_mut() = Some(cv));

@@ -4,7 +4,7 @@
 # then restart IdleFrame. Choices made in the settings window are saved to
 # settings.toml next to it and take priority.
 
-theme = "ridge"             # ridge lunar starfield mono sigil thorn seraph nova
+theme = "ridge"             # liquid liquid2 axis fold aurora reliquary nocturne tide veil lunar mono vesper mercury ridge starfield
 interval_ms = 1000          # sample + redraw period
 clock_24h = true
 show_seconds = true

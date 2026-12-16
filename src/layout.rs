@@ -172,16 +172,17 @@ pub struct Place {
     pub w: Widget,
     pub x: X,
     pub y: Y,
+    pub width: Option<f32>,
     pub dx: f32,
     pub dy: f32,
 }
 
 pub const fn at(w: Widget, x: X, y: Y) -> Place {
-    Place { w, x, y, dx: 0.0, dy: 0.0 }
+    Place { w, x, y, width: None, dx: 0.0, dy: 0.0 }
 }
 
 pub const fn nudge(w: Widget, x: X, y: Y, dx: f32, dy: f32) -> Place {
-    Place { w, x, y, dx, dy }
+    Place { w, x, y, width: None, dx, dy }
 }
 
 /// Try a theme's arrangement; None if it doesn't fit cleanly.
@@ -197,7 +198,7 @@ fn arrange(widgets: &[Widget], places: &[Place], avail: Rect, u: f32, mirror: bo
             continue;
         }
         let (sw, sh) = p.w.size();
-        let (ww, hh) = (sw * u, sh * u);
+        let (ww, hh) = (p.width.unwrap_or(sw) * u, sh * u);
         let x = match p.x {
             X::At(f, a) => Some(ax + fx(f) * aw - fx(a) * ww),
             X::Left(o) | X::Right(o) => get(&out, o).map(|r| {
@@ -242,6 +243,66 @@ fn arrange(widgets: &[Widget], places: &[Place], avail: Rect, u: f32, mirror: bo
     Some(out)
 }
 
+/// On a tall screen keep the upper portion free for the artwork. Pack
+/// the clock and one short panel beside the card, then pair the rest.
+fn portrait_rows(widgets: &[Widget], avail: Rect, scale: f32, mirror: bool) -> (Vec<(Widget, Rect)>, f32) {
+    let mut items = Vec::new();
+    let mut rest: Vec<_> = widgets.iter().copied().filter(|w| !matches!(w, Widget::Card | Widget::Clock)).collect();
+    let clock = widgets.contains(&Widget::Clock);
+    let card = widgets.contains(&Widget::Card);
+    let mut height = 0.;
+    if clock {
+        items.push((Widget::Clock, 0., height));
+        height = 196.;
+    }
+    if card {
+        items.push((Widget::Card, 604., 0.));
+        if !clock && !rest.is_empty() {
+            items.push((rest.remove(0), 0., 0.));
+            height = 160.;
+        }
+        if rest.len() % 2 == 1 {
+            items.push((rest.pop().unwrap(), 0., height + 24.));
+        }
+        height = 410.;
+    }
+    for row in rest.chunks(2) {
+        if height > 0. {
+            height += 24.;
+        }
+        for (i, &w) in row.iter().enumerate() {
+            items.push((w, 464. * i as f32, height));
+        }
+        height += row.iter().map(|w| w.size().1).fold(0., f32::max);
+    }
+    let u = scale.min(avail.w as f32 / 904.).min(avail.h as f32 * 0.63 / height);
+    let left = avail.x as f32 + (avail.w as f32 - 904. * u) * 0.5;
+    let top = avail.bottom() as f32 - height * u;
+    let placed = items
+        .into_iter()
+        .map(|(widget, x, y)| {
+            let (w, h) = widget.size();
+            let x = if mirror { 904. - w - x } else { x };
+            (
+                widget,
+                Rect::new(
+                    (left + x * u).round() as i32,
+                    (top + y * u).round() as i32,
+                    (w * u).round() as i32,
+                    (h * u).round() as i32,
+                ),
+            )
+        })
+        .collect();
+    (placed, u)
+}
+
+impl MonitorLayout {
+    pub fn space_above(&self) -> f32 {
+        self.widgets.iter().map(|(_, r)| r.y).min().unwrap_or(self.h) as f32
+    }
+}
+
 pub fn layout(mon: &Monitor, widgets: &[Widget], cfg: &LayoutCfg, anchor: Anchor, places: &[Place], mirror: bool, index: usize, count: usize) -> MonitorLayout {
     let short = mon.w.min(mon.h) as f32;
     let work = if mon.work.is_empty() { Rect::new(0, 0, mon.w, mon.h) } else { mon.work };
@@ -250,6 +311,11 @@ pub fn layout(mon: &Monitor, widgets: &[Widget], cfg: &LayoutCfg, anchor: Anchor
     let mut u = short / 1080.0 * cfg.scale.clamp(0.4, 3.0);
     let mut out = MonitorLayout { w: mon.w, h: mon.h, work, widgets: vec![], u, index, count, portrait: mon.h > mon.w, arranged: false };
     if widgets.is_empty() || avail.is_empty() {
+        return out;
+    }
+    if out.portrait && !places.is_empty() {
+        (out.widgets, out.u) = portrait_rows(widgets,avail,u,mirror);
+        out.arranged = true;
         return out;
     }
     // A theme's own arrangement on wide screens, shrinking a little if needed.
@@ -400,11 +466,29 @@ mod tests {
     }
 
     #[test]
+    fn portrait_keeps_art_clear_for_every_widget_subset() {
+        let m = mon(1080, 1920, true);
+        let cfg = LayoutCfg { scale: 1.2, ..Default::default() };
+        let theme = crate::theme::get("lunar");
+        for mask in 1..128 {
+            let ws: Vec<_> = ALL_WIDGETS.iter().copied().filter(|w| mask & (1 << (*w as usize)) != 0).collect();
+            for mirror in [false, true] {
+                let l = layout(&m, &ws, &cfg, theme.anchor_portrait, theme.places, mirror, 0, 1);
+                check(&l, "portrait");
+                assert_eq!(ws.len(), l.widgets.len());
+                let (_, cy, r) = crate::theme::lunar_moon(&l);
+                assert!(cy + 1.56 * r < l.space_above());
+            }
+        }
+    }
+
+    #[test]
     fn theme_arrangements_fit() {
         let subsets: [&[Widget]; 3] = [&ALL_WIDGETS, &[Widget::Clock, Widget::Cpu, Widget::Gpu, Widget::System, Widget::Peaks], &[Widget::Card, Widget::Activity]];
-        for (name, _) in crate::theme::THEMES {
+        for entry in crate::theme::THEMES {
+            let name = entry.name;
             let t = crate::theme::get(name);
-            for (w, h) in [(1920, 1080), (2560, 1440), (3440, 1440), (1280, 800), (1366, 768), (1080, 1920)] {
+            for (w, h) in [(3840, 2160), (1920, 1080), (2560, 1440), (3440, 1440), (1280, 800), (1366, 768), (1080, 1920)] {
                 for ws in subsets {
                     for mirror in [false, true] {
                         let m = mon(w, h, true);

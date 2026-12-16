@@ -1,15 +1,10 @@
-//! The path-traced art. It is rendered offline in Blender Cycles on an RTX
-//! GPU (see `art-src/`) and built into the program, so nothing is ray traced
-//! on the user's machine: a theme only scales its pictures to the screen.
-//!
-//! Clean, full-quality copies are also written to Pictures\IdleFrame for
-//! use anywhere else; the wallpaper's darkening behind the stats is added
-//! only when it draws.
+//! Full-resolution offline artwork. Only the wallpaper copy is darkened
+//! under the stats. The clean originals are also available in Pictures.
 
 use crate::canvas::Canvas;
-use crate::rt::{self, Layer};
+use crate::rt;
 use image::imageops::FilterType;
-use image::{RgbImage, RgbaImage};
+use image::RgbImage;
 
 macro_rules! art {
     ($name:literal) => {
@@ -17,12 +12,13 @@ macro_rules! art {
     };
 }
 
-pub const FILES: [(&str, &[u8]); 7] = [
-    art!("sigil.jpg"),
-    art!("seraph.jpg"),
-    art!("nova.jpg"),
-    art!("thorn-left.png"),
-    art!("thorn-right.png"),
+pub const FILES: [(&str, &[u8]); 8] = [
+    art!("liquid2.jpg"),
+    art!("reliquary.jpg"),
+    art!("nocturne.jpg"),
+    art!("tide.jpg"),
+    art!("veil.jpg"),
+    art!("vesper.jpg"),
     art!("liquid.jpg"),
     art!("mercury.jpg"),
 ];
@@ -37,7 +33,9 @@ pub fn folder() -> std::path::PathBuf {
     if let Some(p) = known_pictures() {
         return p.join("IdleFrame");
     }
-    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(std::path::PathBuf::from).unwrap_or_else(|| ".".into());
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| ".".into());
     home.join("Pictures").join("IdleFrame")
 }
 
@@ -77,62 +75,45 @@ pub fn export_clean() {
     {
         let _ = std::fs::write(
             readme,
-            "IdleFrame's theme art, path traced in Blender Cycles. Full quality, nothing blurred or\r\n\
-             darkened: sigil, seraph, nova, liquid and mercury are 3840 x 3840 pictures (a screen shows\r\n\
-             the middle of them); the thorn vines are PNGs with transparent backgrounds.\r\n\r\n\
-             The etched angels behind seraph and nova are engravings by Gustave Dore (public domain,\r\n\
-             from Wikimedia Commons): Paradiso, Canto 31 and an illustration for Paradise Lost.\r\n",
+            "IdleFrame theme art, 3840 x 3840. Liquid, Liquid2 and Mercury were rendered in Blender Cycles.\r\n\
+             Tide, Veil, Vesper, Reliquary and Nocturne were rendered in Rust. These originals contain no widgets.\r\n",
         );
     }
 }
 
-/// A chrome piece drawn into `rect` (x, y, w, h in screen pixels), with a
-/// soft drop shadow and a glow around its brightest highlights.
-pub fn piece(cv: &mut Canvas, name: &str, rect: (f32, f32, f32, f32), glints: usize, seed: u64) {
-    let Some(data) = bytes(name) else { return };
-    let Ok(img) = image::load_from_memory(data) else { return };
-    let img: RgbaImage = img.to_rgba8();
-    let (w, h) = (rect.2.round().max(1.0) as u32, rect.3.round().max(1.0) as u32);
-    let img = image::imageops::resize(&img, w, h, if crate::rt::samples(16) < 16 { FilterType::Triangle } else { FilterType::Lanczos3 });
-    let (x0, y0) = (rect.0.round() as i32, rect.1.round() as i32);
-    // room around it for the shadow and glow
-    let size = rect.2.max(rect.3);
-    let m = (size * 0.06).clamp(6.0, 90.0) as i32;
-    let (lw, lh) = (w as usize + 2 * m as usize, h as usize + 2 * m as usize);
-    let mut col = vec![0u32; lw * lh];
-    let mut cov = vec![0.0f32; lw * lh];
-    let mut hot = vec![0.0f32; lw * lh];
-    for (x, y, p) in img.enumerate_pixels() {
-        let a = p[3] as f32 / 255.0;
-        if a <= 0.0 {
-            continue;
-        }
-        let i = (y as usize + m as usize) * lw + x as usize + m as usize;
-        col[i] = (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32;
-        cov[i] = a;
-        let lum = (0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32) / 255.0;
-        hot[i] = ((lum - 0.82) * 6.0).max(0.0) * a;
-    }
-    let layer = Layer { x0: x0 - m, y0: y0 - m, w: lw, h: lh, col, cov, hot };
-    rt::composite(cv, &layer, size, 0.7, 0.5, glints, seed);
-}
-
 /// A liquid plate over the whole canvas: the middle of the square picture,
 /// cut to the screen's shape.
-pub fn plate(cv: &mut Canvas, name: &str) {
+pub fn plate(cv: &mut Canvas, name: &str, focus: Option<f32>) {
     let Some(data) = bytes(name) else { return };
     let Ok(img) = image::load_from_memory(data) else { return };
-    let img: RgbImage = img.to_rgb8();
+    let img: RgbImage = img.into_rgb8();
     let (iw, ih) = (img.width() as f32, img.height() as f32);
     let (cw, ch) = (cv.w as f32, cv.h as f32);
-    let k = (iw / cw).min(ih / ch);
-    let (sw, sh) = ((cw * k).round() as u32, (ch * k).round() as u32);
+    // In portrait frame the subject above the panel rows. Fade the
+    // remaining lower edge of the square into the black canvas.
+    let height = focus.map_or(ch, |free| (free * 1.65).min(cw * 1.55).max(cw));
+    let shift = focus.map_or(0, |free| ((free - height) * 0.5).round() as i32);
+    let k = (iw / cw).min(ih / height);
+    let (sw, sh) = ((cw * k).round() as u32, (height * k).round() as u32);
     let (sx, sy) = (((iw as u32) - sw) / 2, ((ih as u32) - sh) / 2);
     let crop = image::imageops::crop_imm(&img, sx, sy, sw, sh).to_image();
-    let filter = if crate::rt::samples(16) < 16 { FilterType::Triangle } else { FilterType::Lanczos3 };
-    let out = image::imageops::resize(&crop, cv.w as u32, cv.h as u32, filter);
-    for (i, p) in out.pixels().enumerate() {
-        cv.px[i] = (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32;
+    let filter = FilterType::Lanczos3;
+    let out = image::imageops::resize(&crop, cv.w as u32, height.round() as u32, filter);
+    for (y, row) in out.rows().enumerate() {
+        let dest = y as i32 + shift;
+        if dest < 0 || dest >= cv.h {
+            continue;
+        }
+        let a = if focus.is_some() {
+            let t = y as f32 / height;
+            (255. * rt::smooth(0., 0.15, t) * rt::smooth(0., 0.15, 1. - t)) as u32
+        } else {
+            255
+        };
+        for (x, p) in row.enumerate() {
+            let col = (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32;
+            cv.px[dest as usize * cv.w as usize + x] = crate::canvas::mix(0, col, a);
+        }
     }
 }
 
@@ -171,7 +152,7 @@ mod tests {
     fn art_decodes() {
         for (name, data) in super::FILES {
             let img = image::load_from_memory(data).unwrap_or_else(|e| panic!("{name}: {e}"));
-            assert!(img.width() >= 1000 && img.height() >= 1000, "{name}");
+            assert!(img.width() >= 3840 && img.height() >= 3840, "{name}");
         }
         assert!(super::folder().ends_with("IdleFrame"));
         println!("{}", super::folder().display());

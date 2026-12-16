@@ -1,7 +1,7 @@
 # Path-traces IdleFrame's liquid plates in Blender Cycles (GPU, OptiX).
 #
 #   idleframe --dump-art art-src --height-only     (writes liquid-height.png, mercury-height.png)
-#   blender -b --factory-startup -P art-src/liquid.py -- <liquid|mercury> <height.png> <height px> <out> <px> [samples]
+#   blender -b --factory-startup -P art-src/liquid.py -- <liquid|liquid2|mercury> <height.png> <height px> <out> <px> [samples]
 #
 # A square plate, seen straight down: a dense grid displaced by the height
 # map. "liquid" is one sheet of polished silver, folded; "mercury" is silver
@@ -23,7 +23,7 @@ img.colorspace_settings.name = "Non-Color"
 n = img.size[0]
 k = 10.0 / n  # scene units per height-map pixel
 
-bpy.ops.mesh.primitive_grid_add(x_subdivisions=3200, y_subdivisions=3200, size=10.0)
+bpy.ops.mesh.primitive_grid_add(x_subdivisions=min(3200, px*2), y_subdivisions=min(3200, px*2), size=10.0)
 plate = bpy.context.view_layer.objects.active
 tex = bpy.data.textures.new("h", "IMAGE")
 tex.image = img
@@ -48,7 +48,10 @@ def principled(name, color, metallic, rough):
     b.inputs["Roughness"].default_value = rough
     return m, b
 
-if kind == "liquid":
+if kind == "liquid2":
+    plate.rotation_euler.z = math.pi / 2
+    mat, _ = principled("platinum", (0.91, 0.94, 0.99, 1), 1.0, 0.055)
+elif kind == "liquid":
     mat, _ = principled("silver", (0.93, 0.92, 0.90, 1), 1.0, 0.025)
 else:
     # silver where the height map rises, still black liquid elsewhere
@@ -99,6 +102,12 @@ stops = [(0.0, 0.0), (0.5, 0.0), (0.53, 0.6), (0.6, 0.03), (0.8, 0.004), (1.0, 0
 if kind == "liquid":
     # a little more dim fill so the folds keep some body between the lines
     stops = [(0.0, 0.0), (0.5, 0.0), (0.53, 0.5), (0.6, 0.02), (0.8, 0.003), (1.0, 0.005)]
+if kind == "liquid2":
+    # Broad luminous ceiling with a dark flag down the middle, separated
+    # from the tight rim lights. Spread silver over the shoulders of the folds.
+    stops = [(0., 0.001), (0.48, 0.002), (0.52, 0.75), (0.56, 0.035),
+             (0.64, 0.006), (0.78, 0.24), (0.825, 0.53), (0.85, 0.15),
+             (0.92, 0.012), (1., 0.004)]
 if kind == "mercury":
     # a brighter sky overhead: the ribbons' tops mirror it as silver, while
     # the black liquid reflects only a few percent of it
@@ -122,7 +131,12 @@ def softbox(name, loc, size, power, rot):
     scene.collection.objects.link(o)
     o.visible_camera = False
 
-if kind == "liquid":
+if kind == "liquid2":
+    softbox("sail", (-7, 8, 7), (13, 3.2), 850, (math.radians(-45), math.radians(-35), 0))
+    softbox("reflector", (9, -2, 5), (2.2, 15), 610, (0, math.radians(60), 0))
+    softbox("rim", (-5, 9, 6), (12, 0.25), 400, (math.radians(-50), math.radians(-30), 0))
+    softbox("strip", (2, -10, 4), (14, 0.55), 480, (math.radians(65), 0, 0))
+elif kind == "liquid":
     # narrow strip lights: on a mirror they draw crisp bright lines, where
     # broad softboxes would spread into soft, out-of-focus patches
     softbox("key", (-7, 8, 7), (12, 0.5), 1500, (math.radians(-45), math.radians(-35), 0))
@@ -148,7 +162,8 @@ r = scene.render
 r.engine = "CYCLES"
 r.resolution_x = r.resolution_y = px
 r.resolution_percentage = 100
-r.image_settings.file_format = "PNG"
+r.image_settings.file_format = "JPEG" if out.lower().endswith(".jpg") else "PNG"
+r.image_settings.quality = 98
 r.image_settings.color_mode = "RGB"
 scene.view_settings.view_transform = "AgX"
 scene.view_settings.look = "AgX - Medium High Contrast"
@@ -161,6 +176,10 @@ prefs.get_devices()
 for dv in prefs.devices:
     dv.use = dv.type == "OPTIX"
 c.samples = samples
+if kind == "liquid2":
+    c.sample_clamp_indirect = 2.5
+    c.adaptive_threshold = 0.003
+    c.adaptive_min_samples = min(64, samples)
 c.use_denoising = True
 c.denoiser = "OPTIX"
 c.max_bounces = 10

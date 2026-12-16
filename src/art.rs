@@ -3,6 +3,7 @@
 //! planet, and user images for cards. Everything here is drawn once per
 //! layout, never per tick.
 
+pub mod scenes;
 use crate::canvas::{mix, Canvas, Rect};
 use std::f32::consts::PI;
 
@@ -10,7 +11,6 @@ pub fn gray(v: f32) -> u32 {
     let g = v.clamp(0.0, 255.0) as u32;
     g << 16 | g << 8 | g
 }
-
 
 // ------------------------------------------------------------------ noise
 
@@ -96,7 +96,13 @@ pub fn stars(cv: &mut Canvas, r: Rect, density: f32, seed: u64, max_y: Option<&d
             }
         }
         let p = rng.f();
-        let b = if p > 0.985 { rng.range(170.0, 235.0) } else if p > 0.9 { rng.range(90.0, 150.0) } else { rng.range(35.0, 85.0) };
+        let b = if p > 0.985 {
+            rng.range(170.0, 235.0)
+        } else if p > 0.9 {
+            rng.range(90.0, 150.0)
+        } else {
+            rng.range(35.0, 85.0)
+        };
         let c = gray(b);
         cv.blend(x, y, c, 255);
         if b > 160.0 {
@@ -180,19 +186,20 @@ pub fn mountains(cv: &mut Canvas, r: Rect, layers: usize, seed: u32, horizon: f3
             let ridge = 1.0 - (2.0 * n - 1.0).abs();
             let swell = vnoise(x * 0.35, 9.0, s ^ 0xABCD);
             let top = base - amp * (0.55 * ridge * ridge + 0.6 * swell);
-            let ty = top.round() as i32;
+            let ty = top.floor() as i32;
             if li == 0 {
                 skyline[xi as usize] = ty;
             }
             let px = r.x + xi;
             // fill with a short mist gradient below the ridge line
-            for y in ty.max(r.y)..r.bottom() {
+            for y in (ty + 1).max(r.y)..r.bottom() {
                 let d = (y - ty) as f32 / (h * 0.18);
                 let mist = (1.0 - d).max(0.0) * 11.0;
                 cv.blend(px, y, gray(color + mist), 255);
             }
             // faint rim light on the ridge
-            cv.blend(px, ty, gray(color + 16.0), 150);
+            cv.blend(px, ty, gray(color + 14.0), ((1. - top.fract()) * 255.) as u32);
+            cv.blend(px, ty + 1, gray(color + 16.), (top.fract() * 150.) as u32);
         }
     }
     skyline
@@ -210,7 +217,8 @@ pub fn moon_age(unix_secs: i64) -> f32 {
 
 pub fn moon_phase_name(age: f32) -> &'static str {
     let i = ((age * 8.0 + 0.5).floor() as i32).rem_euclid(8);
-    ["NEW MOON", "WAXING CRESCENT", "FIRST QUARTER", "WAXING GIBBOUS", "FULL MOON", "WANING GIBBOUS", "LAST QUARTER", "WANING CRESCENT"][i as usize]
+    ["NEW MOON", "WAXING CRESCENT", "FIRST QUARTER", "WAXING GIBBOUS", "FULL MOON", "WANING GIBBOUS", "LAST QUARTER", "WANING CRESCENT"]
+        [i as usize]
 }
 
 pub fn moon_illumination(age: f32) -> f32 {
@@ -289,21 +297,27 @@ pub fn planet(cv: &mut Canvas, cx: f32, cy: f32, r: f32, seed: u32) {
     let tilt: f32 = -0.32;
     let (ct, st) = (tilt.cos(), tilt.sin());
     let ring = |cv: &mut Canvas, front: bool| {
-        for k in 0..900 {
-            let a = k as f32 / 900.0 * 2.0 * PI;
-            for band in 0..14 {
-                let rr = r * (1.45 + band as f32 * 0.055);
-                let ex = a.cos() * rr;
-                let ey = a.sin() * rr * 0.26;
-                let is_front = a.sin() > 0.0;
-                if is_front != front {
+        // Inverse-project each pixel into the tilted ring plane. A fixed
+        // count of points leaves gaps on large displays.
+        let reach = (2.25 * r).ceil() as i32;
+        for j in cy as i32 - reach..=cy as i32 + reach {
+            for i in cx as i32 - reach..=cx as i32 + reach {
+                let (x, y) = (i as f32 + 0.5 - cx, j as f32 + 0.5 - cy);
+                let (u, v) = (x * ct + y * st, (y * ct - x * st) / 0.26);
+                if (v > 0.) != front {
                     continue;
                 }
-                let x = cx + ex * ct - ey * st;
-                let y = cy + ex * st + ey * ct;
-                let g = 70.0 + 50.0 * vnoise(band as f32 * 1.7, 0.0, seed);
-                let gap = if band == 6 || band == 7 { 0.2 } else { 1.0 };
-                cv.blend(x as i32, y as i32, gray(g), (140.0 * gap) as u32);
+                let d = (u * u + v * v).sqrt();
+                let band = ((d / r - 1.45) / 0.055).round();
+                if !(0.0..=13.0).contains(&band) {
+                    continue;
+                }
+                let delta = (d - r * (1.45 + band * 0.055)).abs();
+                let grad = (u * u + (v / 0.26).powi(2)).sqrt() / d;
+                let coverage = ((r * 0.024 - delta) / grad + 0.5).clamp(0., 1.);
+                let g = 70. + 50. * vnoise(band * 1.7, 0., seed);
+                let alpha = if band == 6. || band == 7. { 28. } else { 150. };
+                cv.blend(i, j, gray(g), (coverage * alpha) as u32);
             }
         }
     };
@@ -313,11 +327,11 @@ pub fn planet(cv: &mut Canvas, cx: f32, cy: f32, r: f32, seed: u32) {
             let dx = (x as f32 + 0.5 - cx) / r;
             let dy = (y as f32 + 0.5 - cy) / r;
             let d2 = dx * dx + dy * dy;
-            if d2 > 1.0 {
+            if d2 > 1.0 + 2.0 / r {
                 continue;
             }
             let edge = ((1.0 - d2.sqrt()) * r + 0.5).clamp(0.0, 1.0);
-            let z = (1.0 - d2).sqrt();
+            let z = (1.0 - d2.min(1.)).sqrt();
             // bands follow the tilted latitude
             let lat = -dx * st + dy * ct;
             let band = fbm(lat * 7.0, dx * 0.6, seed, 4);
@@ -406,4 +420,163 @@ pub fn vignette_bottom(cv: &mut Canvas, r: Rect, strength: f32) {
 #[allow(dead_code)]
 pub fn darken(c: u32, a: u32) -> u32 {
     mix(c, 0, a)
+}
+
+/// A fixed relief map so the same basins catch the light as the month progresses.
+/// Index small craters into cells, keeping work per pixel independent of their count.
+pub fn lunar_atlas(cv: &mut Canvas, cx: f32, cy: f32, r: f32, age: f32) {
+    let mut rng = Rng::new(646);
+    let cell = |x: f32| ((x + 1.) * 24.).clamp(0., 47.) as usize;
+    let mut cells = vec![Vec::new(); 48 * 48];
+    for i in 0..2600 {
+        let a = rng.f() * 2. * PI;
+        let d = rng.f().sqrt();
+        let (x, y) = (a.cos() * d, a.sin() * d);
+        let radius = 0.0015 + 0.049 * (1. + i as f32 / 12.).powf(-0.64);
+        let span = radius * 1.5;
+        for row in cell(y - span)..=cell(y + span) {
+            for col in cell(x - span)..=cell(x + span) {
+                cells[row * 48 + col].push((x, y, radius));
+            }
+        }
+    }
+    let (sin_phase, cos_phase) = (age * 2. * PI).sin_cos();
+    // Tilt the terminator while preserving the illuminated fraction.
+    let (sx, sy, sz) = (sin_phase * 0.96, -sin_phase * 0.28, -cos_phase);
+    let width = cv.w as usize;
+    crate::rt::par_rows(&mut cv.px, width, |first, rows| {
+        for (j, row) in rows.chunks_mut(width).enumerate() {
+            let y = ((first + j) as f32 + 0.5 - cy) / r;
+            if y.abs() > 1.6 {
+                continue;
+            }
+            for (i, pix) in row.iter_mut().enumerate() {
+                let x = (i as f32 + 0.5 - cx) / r;
+                let d = (x * x + y * y).sqrt();
+                if d > 1.6 {
+                    continue;
+                }
+                let glow = (-9. * (d - 1.).max(0.)).exp() * (14. + 13. * sx * x - 6. * sz);
+                *pix = mix(*pix, 0xd6dbe1, glow.max(0.) as u32);
+                let edge = ((1. - d) * r + 0.5).clamp(0., 1.);
+                if edge <= 0. {
+                    continue;
+                }
+                let z = (1. - d * d).max(0.).sqrt();
+                // Stereographic coordinates foreshorten the craters at the limb.
+                // Build an orthonormal tangent frame at each point on the sphere.
+                let inv = 1. / (1. + z);
+                let (u, v) = (x * inv, y * inv);
+                let solar = x * sx + y * sy + z * sz;
+                let q = sz + (x * sx + y * sy) * inv;
+                let (tx, ty) = (sx - x * q, sy - y * q);
+                let rock = fbm(u * 8. + 9., v * 8., 718, 7);
+                let maria = smooth(((fbm(u * 4.1 + rock * 0.82, v * 4.1, 892, 6) - 0.45) * 9.).clamp(0., 1.));
+                let mut albedo = 0.89 - 0.31 * maria + 0.58 * (rock - 0.5);
+                let relief = |a: f32, b: f32| fbm(a * 45., b * 45., 38, 5);
+                let rough = 1.45 - 0.83 * maria;
+                let mut du = (relief(u - 0.001, v) - relief(u + 0.001, v)) * rough;
+                let mut dv = (relief(u, v - 0.001) - relief(u, v + 0.001)) * rough;
+                let mut shadow = 1f32;
+                for &(px, py, size) in &cells[cell(v) * 48 + cell(u)] {
+                    let dx = (u - px) / size;
+                    let dy = (v - py) / size;
+                    let dist = (dx * dx + dy * dy).sqrt() + (rock - 0.5) * 0.21;
+                    if dist > 1.5 {
+                        continue;
+                    }
+                    let rim = (-((dist - 1.) * 6.).powi(2)).exp();
+                    let bowl = smooth(((1. - dist) * 3.).clamp(0., 1.));
+                    albedo += 0.13 * rim - 0.075 * bowl;
+                    let slope = 0.4 * rim - 0.69 * bowl;
+                    du += dx * slope;
+                    dv += dy * slope;
+                    // Occlusion by the sunward crater wall is strongest at sunrise.
+                    let blocker = (1. + dx * tx + dy * ty) * 0.21;
+                    shadow *= 1. - 0.82 * bowl * (1. - crate::rt::smooth(blocker - 0.08, blocker + 0.08, solar));
+                }
+                let lambert = (solar + du * tx + dv * ty) / (1. + du * du + dv * dv).sqrt();
+                let sun = lambert.max(0.).powf(0.65) * crate::rt::smooth(-0.075, 0.085, solar) * shadow;
+                let earth = 8. + 19. * z * (1. - sun);
+                let value = albedo * (earth + 237. * sun) * (0.48 + 0.52 * z.sqrt())
+                    + 17. * d.powi(64) * (solar + 0.4).max(0.)
+                    + (hash(i as i32, (first + j) as i32, 91) - 0.5) * (3. + 17. * sun);
+                *pix = mix(*pix, gray(value), (edge * 255.) as u32);
+            }
+        }
+    });
+    for (scale, lum) in [(1.055, 52.), (1.23, 70.), (1.27, 31.), (1.44, 29.)] {
+        cv.ring(cx, cy, r * scale, (r / 430.).max(1.), 1., gray(lum));
+    }
+    for i in 0..360 {
+        let a = i as f32 * PI / 180.;
+        let (s, c) = a.sin_cos();
+        let len = if i % 30 == 0 {
+            0.063
+        } else if i % 5 == 0 {
+            0.032
+        } else {
+            0.012
+        };
+        let at = |k| (cx + r * s * k, cy - r * c * k);
+        let (x, y) = at(1.23);
+        let (xx, yy) = at(1.23 - len);
+        cv.line_aa(x, y, xx, yy, if i % 5 == 0 { 0x858585 } else { 0x484848 });
+    }
+    // The phase marker moves one turn per synodic month.
+    let (s, c) = (age * 2. * PI).sin_cos();
+    let (x, y) = (cx + r * s * 1.23, cy - r * c * 1.23);
+    cv.ring(x, y, r * 0.018, r * 0.036, 1., 0x101010);
+    cv.ring(x, y, r * 0.014, r * 0.012, 1., 0xf6f6f6);
+}
+
+/// A stack of distorted ellipses. Draw the far side first, hiding lines
+/// behind each nearer section to give the paper-thin ribs depth.
+pub fn contours(cv: &mut Canvas, l: &crate::layout::MonitorLayout) {
+    let (w, h) = (cv.w as f32, cv.h as f32);
+    let right = l.widgets.iter().filter(|(_, r)| r.x + r.w / 2 > l.w / 2).count() > l.widgets.len() / 2;
+    let cx = w * if l.portrait {
+        0.5
+    } else if right {
+        0.255
+    } else {
+        0.745
+    };
+    let free = l.space_above();
+    let cy = if l.portrait { free * 0.5 } else { h * 0.49 };
+    let size = if l.portrait { free.min(w) * 0.38 } else { w.min(h) * 0.36 };
+    cv.fill(cv.bounds(), 0x080808);
+    let step = (size / 16.).max(6.).round() as usize;
+    for y in (step / 2..l.h as usize).step_by(step) {
+        for x in (step / 2..l.w as usize).step_by(step) {
+            cv.cross(x as i32, y as i32, (size / 380.).round() as i32, 0x202020);
+        }
+    }
+    let mut ribs: Vec<_> = (0..176)
+        .map(|i| {
+            let a = i as f32 * 2. * PI / 176.;
+            (a, 0.68 * a.sin() + 0.21 * (3. * a).cos())
+        })
+        .collect();
+    ribs.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let mut pts = Vec::new();
+    for (a, z) in ribs {
+        let (s, c) = a.sin_cos();
+        let twist = 2.5 * a;
+        let (st, ct) = twist.sin_cos();
+        pts.clear();
+        for j in 0..192 {
+            let (q, p) = (j as f32 * 2. * PI / 192.).sin_cos();
+            let dr = 0.37 * p * ct - 0.17 * q * st;
+            let dz = 0.37 * p * st + 0.17 * q * ct;
+            let rr = 0.71 + dr + 0.06 * (3. * a).cos();
+            let x = rr * c;
+            let y = rr * s * 0.65 + 0.76 * (dz + 0.16 * (3. * a).sin());
+            pts.push((cx + size * (0.88 * x + 0.47 * y), cy + size * (0.88 * y - 0.47 * x)));
+        }
+        cv.fill_poly(&pts, 0x0a0a0a, 255);
+        let light = 0.5 + 0.5 * (3. * a + 1.).cos();
+        let col = gray(75. + 42. * z + 88. * light);
+        cv.loop_aa(&pts, (size / 410.).max(1.), col);
+    }
 }

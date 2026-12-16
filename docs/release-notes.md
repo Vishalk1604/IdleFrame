@@ -5,7 +5,20 @@
 * **Linux (X11):** `idleframe-linux-x86_64.tar.gz`. Compiled and render-tested in CI, not yet
   tried on a real desktop.
 
-## What's new in 0.7.1
+## What's new in 0.8.0
+
+* Browse 15 themes in a scrollable gallery with category filters and real layout previews.
+* **Liquid2** uses broader reflections on polished silver. **Tide** and **Veil** add
+  concentric ripples and folded waves to the Liquid Metal collection.
+* **Reliquary**, **Nocturne** and **Vesper** bring rose windows, crescent wings and
+  mirrored chrome to Cybersigilism. The four retired designs now open Vesper.
+* **Axis**, **Fold** and the revised **Mono** offer a graphite eclipse, pleated paper
+  and a ribbed sculpture with distinct meters and calendars.
+* **Aurora** adds northern lights over a mountain lake. **Lunar** now shades crater
+  walls with the moon phase and includes a seven-day chart and orbital gauges.
+* Portrait layouts reserve space above the stats for the artwork.
+
+## 0.7.1
 
 * **No more sideways ghost pointer after turning a screen.** Some GPU drivers leave the mouse on a
   screen that was just turned between portrait and landscape as if it still had the old shape.

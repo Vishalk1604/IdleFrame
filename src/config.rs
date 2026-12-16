@@ -5,7 +5,7 @@ use toml::{Table, Value};
 #[derive(Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Config {
-    /// Theme: ridge, lunar, starfield, mono. Empty = last one picked from
+    /// Theme name from the gallery. Empty = last one picked from
     /// the tray menu (or ridge).
     pub theme: String,
     /// How often stats are sampled and redrawn, in milliseconds.

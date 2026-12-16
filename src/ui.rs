@@ -5,13 +5,13 @@
 use crate::canvas::{mix, Canvas, Rect};
 use crate::config::Config;
 use crate::font::{Face, Fonts};
-use crate::layout::Widget as W;
-use crate::theme::{self, ACCENTS, THEMES};
+mod gallery;
+use crate::theme::{self, ACCENTS};
 use toml::Value;
 
 /// Window size in logical (96 dpi) pixels.
 pub const WIDTH: i32 = 760;
-pub const HEIGHT: i32 = 724;
+pub const HEIGHT: i32 = 808;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
@@ -24,6 +24,7 @@ pub enum Action {
     Quit,
     /// Switch between the Wallpaper (0) and Display (1) tabs.
     Tab(u8),
+    Category(theme::Category),
     /// Something the window handles itself (display modes being edited).
     Ui(crate::ui_display::Ui),
     /// Switch the screens to this layout, then ask whether to keep it.
@@ -41,7 +42,7 @@ pub(crate) const TRACK: u32 = 0x262626;
 const TOGGLES: usize = 6;
 
 pub struct State {
-    thumbs: Vec<Canvas>,
+    pub(crate) gallery: gallery::Gallery,
     icon: Option<image::RgbaImage>,
     knobs: [f32; TOGGLES],
     targets: [f32; TOGGLES],
@@ -51,57 +52,10 @@ pub struct State {
     pub(crate) disp: crate::ui_display::DisplayTab,
 }
 
-/// A small render of a theme's scene, brightened so it reads at this size.
-fn thumbnail(name: &str, w: i32, h: i32) -> Canvas {
-    let t = theme::get(name);
-    let (bw, bh) = (w * 3, h * 3);
-    let mut big = Canvas::new(bw, bh);
-    // lay out the usual widgets so the art makes room for them as it would
-    let mon = crate::layout::Monitor { id: String::new(), x: 0, y: 0, w: bw, h: bh, work: big.bounds(), primary: true };
-    let ws = [W::Clock, W::Cpu, W::Gpu, W::System, W::Activity, W::Peaks];
-    let l = crate::layout::layout(&mon, &ws, &crate::config::LayoutCfg::default(), t.anchor, t.places, false, 0, 1);
-    crate::rt::set_draft(true);
-    theme::draw_scene(&t, &mut big, &l, 0.18);
-    crate::rt::set_draft(false);
-    let mut out = Canvas::new(w, h);
-    for y in 0..h {
-        for x in 0..w {
-            let (mut r, mut g, mut b) = (0, 0, 0);
-            for j in 0..3 {
-                for i in 0..3 {
-                    let p = big.px[((y * 3 + j) * bw + x * 3 + i) as usize];
-                    r += p >> 16 & 255;
-                    g += p >> 8 & 255;
-                    b += p & 255;
-                }
-            }
-            // lift the shadows so it reads small, without burning out chrome
-            let up = |c: u32| ((c as f32 / 9.0 / 255.0).powf(0.72) * 255.0) as u32;
-            out.px[(y * w + x) as usize] = up(r) << 16 | up(g) << 8 | up(b);
-        }
-    }
-    // a hint of where the widgets sit
-    for (wd, r) in &l.widgets {
-        let r = Rect::new(r.x / 3, r.y / 3, (r.w / 3).max(2), (r.h / 3).max(2));
-        if *wd == W::Clock {
-            let cw = r.w * 2 / 3;
-            let x = if t.skin == theme::Skin::Chrome { r.x + (r.w - cw) / 2 } else { r.x };
-            out.fill_alpha(Rect::new(x, r.y + r.h / 5, cw, r.h * 2 / 5), 0xd8d8d8, 235);
-        } else if t.skin == theme::Skin::Tile {
-            out.grad_fill(r, 0x3a3a3a, 0x2a2a2a, 240);
-        } else {
-            out.fill_alpha(Rect::new(r.x, r.y, r.w * 3 / 4, 1), 0x9a9a9a, 255);
-            out.fill_alpha(Rect::new(r.x, r.y + 3, r.w / 2, (r.h / 5).max(2)), 0x5a5a5a, 230);
-            out.fill_alpha(Rect::new(r.x, r.y + 3 + r.h / 3, r.w * 2 / 3, (r.h / 6).max(1)), 0x3c3c3c, 230);
-        }
-    }
-    out
-}
-
 impl State {
     pub fn new() -> State {
         let icon = image::load_from_memory(include_bytes!("../assets/icon.png")).ok().map(|i| i.to_rgba8());
-        State { thumbs: vec![], icon, knobs: [0.0; TOGGLES], targets: [0.0; TOGGLES], first: true, tab: 0, disp: Default::default() }
+        State { gallery: Default::default(), icon, knobs: [0.0; TOGGLES], targets: [0.0; TOGGLES], first: true, tab: 0, disp: Default::default() }
     }
 
     /// Ease the toggle knobs; true while any is still moving.
@@ -170,46 +124,19 @@ impl State {
         let label = |f: &mut Fonts, cv: &mut Canvas, x: f32, y: f32, t: &str| {
             f.draw(cv, Face::Mono, px(9.5), px(x), px(y), t, DIM, px(1.8));
         };
-        label(f, cv, 24.0, 104.0, "THEME");
-        let cols = THEMES.len().div_ceil(2);
-        let tw = (WIDTH as f32 - 48.0 - 12.0 * (cols - 1) as f32) / cols as f32;
-        let th = tw * 9.0 / 16.0;
-        let size = rect(0.0, 0.0, tw, th);
-        if self.thumbs.first().map_or(true, |c| c.w != size.w) {
-            self.thumbs = THEMES.iter().map(|t| thumbnail(t.0, size.w, size.h)).collect();
-        }
-        let current = theme::get(&cfg.theme).name;
-        for (i, (name, title)) in THEMES.iter().enumerate() {
-            let r = rect(24.0 + (i % cols) as f32 * (tw + 12.0), 114.0 + (i / cols) as f32 * 112.0, tw, th);
-            let thumb = &self.thumbs[i];
-            for y in 0..thumb.h.min(r.h) {
-                for x in 0..thumb.w.min(r.w) {
-                    cv.blend(r.x + x, r.y + y, thumb.px[(y * thumb.w + x) as usize], 255);
-                }
-            }
-            let selected = *name == current;
-            if selected {
-                cv.frame(r, px(2.0).round() as i32, accent, 255, 255);
-            } else {
-                let a = if hot(r) { 120 } else { 30 };
-                cv.frame(r, 1, 0xffffff, a, a);
-            }
-            let title = title.split(" —").next().unwrap_or(title);
-            f.draw(cv, Face::Mono, px(10.0), r.x as f32 + px(2.0), r.bottom() as f32 + px(17.0), &title.to_uppercase(), if selected { TEXT } else { DIM }, px(1.4));
-            hits.push((r, Action::Set("theme", Value::String(name.to_string()))));
-        }
+        self.gallery.draw(cv, f, s, theme::get(&cfg.theme).name, accent, mouse, pressed, &mut hits);
 
         // panels
         for x in [24.0, 388.0] {
-            let r = rect(x, 368.0, 348.0, 276.0);
+            let r = rect(x, 452.0, 348.0, 276.0);
             cv.grad_fill(r, mix(CARD, 0xffffff, 5), CARD, 255);
             cv.frame(r, 1, 0xffffff, 26, 10);
         }
-        label(f, cv, 42.0, 394.0, "LOOK");
-        label(f, cv, 406.0, 394.0, "BEHAVIOUR");
+        label(f, cv, 42.0, 478.0, "LOOK");
+        label(f, cv, 406.0, 478.0, "BEHAVIOUR");
 
         // left panel: accent + segmented choices
-        let row_y = |i: usize| 410.0 + i as f32 * 45.0;
+        let row_y = |i: usize| 494.0 + i as f32 * 45.0;
         let name = |f: &mut Fonts, cv: &mut Canvas, x: f32, y: f32, t: &str| {
             f.draw(cv, Face::Mono, px(11.0), px(x), px(y + 19.0), t, TEXT, px(0.4));
         };
@@ -274,7 +201,7 @@ impl State {
             ("Pause when covered", cfg.pause_when_covered, Action::Set("pause_when_covered", Value::Boolean(!cfg.pause_when_covered))),
         ];
         for (i, (title, on, action)) in toggles.into_iter().enumerate() {
-            let y = 406.0 + i as f32 * 38.0;
+            let y = 490.0 + i as f32 * 38.0;
             self.targets[i] = if on { 1.0 } else { 0.0 };
             if self.first {
                 self.knobs[i] = self.targets[i];
@@ -299,7 +226,7 @@ impl State {
         let buttons = [("Card pictures", Action::OpenCards), ("Theme art", Action::OpenRenders), ("Config folder", Action::OpenConfig), ("Updates", Action::Updates), ("Quit", Action::Quit)];
         let bw = (WIDTH as f32 - 48.0 - 12.0 * (buttons.len() - 1) as f32) / buttons.len() as f32;
         for (i, (text, action)) in buttons.into_iter().enumerate() {
-            let r = rect(24.0 + i as f32 * (bw + 12.0), 664.0, bw, 36.0);
+            let r = rect(24.0 + i as f32 * (bw + 12.0), 748.0, bw, 36.0);
             let fill = if hot(r) { 0x262626 } else { CARD };
             cv.fill(r, fill);
             cv.frame(r, 1, 0xffffff, 30, 14);

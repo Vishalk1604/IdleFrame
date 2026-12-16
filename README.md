@@ -52,43 +52,51 @@ and screens are recognised by their device, so a mode still finds them after a r
 
 ## Themes
 
-| | |
+Use the category filters in **Wallpaper** to narrow the gallery. Scroll over the
+previews or drag the scrollbar to see the remaining themes. The gallery uses sample
+readings. Choosing a theme applies your own settings and live readings immediately.
+
+| Liquid metal | Cybersigilism |
 |---|---|
-| **ridge**: mountains at night, survey lines<br>![ridge](docs/theme-ridge.png) | **lunar**: tonight's real moon phase, bearing rays<br>![lunar](docs/theme-lunar.png) |
-| **starfield**: stats joined like a constellation<br>![starfield](docs/theme-starfield.png) | **mono**: a bento block of tiles with cut marks<br>![mono](docs/theme-mono.png) |
-| **sigil**: gothic chrome crosses, sigils and thorns over faint script<br>![sigil](docs/theme-sigil.png) | **thorn**: chrome barbed vines<br>![thorn](docs/theme-thorn.png) |
-| **seraph**: chrome crosses and blade wings over an etched choir of angels<br>![seraph](docs/theme-seraph.png) | **nova**: chrome crosses and needle stars over an etched falling angel<br>![nova](docs/theme-nova.png) |
-| **liquid**: a full-screen sheet of dark molten silver<br>![liquid](docs/theme-liquid.png) | **mercury**: silver ribbons standing in a black pool<br>![mercury](docs/theme-mercury.png) |
+| **Liquid2** · Polished folds with broad silver reflections<br>![Liquid2](docs/theme-liquid2.png) | **Reliquary** · Rose window, pointed arches and petal gauges<br>![Reliquary](docs/theme-reliquary.png) |
+| **Liquid** · Molten silver and chrome gauges<br>![Liquid](docs/theme-liquid.png) | **Nocturne** · Winged crescent and suspended jewels<br>![Nocturne](docs/theme-nocturne.png) |
+| **Tide** · A suspended droplet and water-level meters<br>![Tide](docs/theme-tide.png) | **Vesper** · Mirrored cybersigil and tapered gauges<br>![Vesper](docs/theme-vesper.png) |
 
-Each theme places the stats its own way: loose text with hairlines over the art, a rail
-column, tiles, or mirrored columns either side of the art. The chrome and liquid art is
-**path traced** in Blender Cycles on an RTX GPU (OptiX, hundreds of samples a pixel, denoised)
-and built into the program, so your PC never ray traces anything: a theme just scales its
-pictures to the screen. The chrome is made of exact 3D meshes of IdleFrame's designs, where
-branches flow into each other with small rounded fillets. *Sigil*, *seraph* and *nova* spread
-ornate gothic crosses, small sigils, thorn vines and stars over the whole screen, on a near-black
-page of faint handwriting shaped like Arabic calligraphy (drawn by the script, it spells
-nothing); *seraph* and *nova* also have an angel by Gustave Doré etched into the dark (public
-domain, from Wikimedia Commons; see [`art-src/web/CREDITS.md`](art-src/web/CREDITS.md)).
-*Liquid* is one folded sheet of dark molten silver; *mercury* is silver ribbons and drops
-standing in still black liquid. The scripts that make them are in [`art-src/`](art-src)
-(`art-src/render-all.sh`).
+| Liquid metal | |
+|---|---|
+| **Veil** · Sweeping waves and separate load traces<br>![Veil](docs/theme-veil.png) | **Mercury** · Silver ribbons over a black pool<br>![Mercury](docs/theme-mercury.png) |
 
-**Use the art anywhere.** Clean, full-quality copies (3840 x 3840 pictures for the full-screen
-themes, transparent PNGs for the thorn vines, nothing darkened or blurred) are written to
-`Pictures\IdleFrame`; *Theme art* in the settings window opens that folder. The darkening behind
-the stats is added only on the wallpaper.
+| Minimal | Night sky |
+|---|---|
+| **Axis** · Graphite eclipse, load scales and a year in dots<br>![Axis](docs/theme-axis.png) | **Aurora** · Northern lights over a mountain lake<br>![Aurora](docs/theme-aurora.png) |
+| **Fold** · Pleated paper and angled thread indicators<br>![Fold](docs/theme-fold.png) | **Lunar** · Shaded terrain, seven-day phase chart and orbital gauges<br>![Lunar](docs/theme-lunar.png) |
+| **Mono** · A ribbed sculpture, segmented meters and a monthly calendar<br>![Mono](docs/theme-mono.png) | **Starfield** · Stats joined into constellations<br>![Starfield](docs/theme-starfield.png) |
 
-The landscapes, moon and stars are drawn by the program itself, so they're different on each
-display.
+**Ridge** pairs mountains at night with fine survey lines.
+
+![Ridge](docs/theme-ridge.png)
+
+Older settings for Sigil, Thorn, Seraph and Nova now select Vesper.
+
+The live canvas matches each monitor. The eight silver and chrome backgrounds use
+3840 × 3840 originals, with a native 3840 × 2160 crop on a landscape 4K display.
+Open **Theme art** to find clean copies in `Pictures\IdleFrame`. The stats and their
+shading are applied separately. Lunar uses procedural terrain and an approximate
+moon phase for the local date.
+
+To regenerate the original artwork, run `art-src/render-all.sh` from the project root.
+Liquid, Liquid2 and Mercury use Blender Cycles. For Tide, Veil and the three cybersigils, run
+`cargo run --release --example silver`. Their renderer averages nine samples per pixel.
+Run `cargo test --release render_gallery -- --ignored` to generate the 4K sample
+wallpapers in `target/proofs` and refresh the screenshots and gallery thumbnails.
 
 **Its own power.** The *SELF* row shows IdleFrame's own estimated draw right now and the
 energy it has used in total since it was first run (kept in `energy.txt` next to the settings).
 No PC can meter one program directly, so it is an estimate: IdleFrame's share of the CPU time
 used on the machine, times the CPU package power. It draws in software, so it adds no GPU load.
 
-**Art card.** A small card shows the moon, a ringed planet or, in the sigil themes, a new sigil
-every day. To show your own pictures instead, drop `.png`/`.jpg` files into the `cards` folder
+**Art card.** Depending on the theme, the art card shows a lunar week, a calendar, a year in dots,
+a decorative star compass, a daily wave pattern or sigil, the moon or a ringed planet. To show your own pictures instead, drop `.png`/`.jpg` files into the `cards` folder
 (*Card pictures* in the settings window). One is picked per day, shown in grayscale by default
 (`card_grayscale = false` in the config keeps colour).
 
@@ -99,7 +107,7 @@ repeated, and each screen is arranged for its own size and orientation:
 
 ## Why it's light
 
-* Native Rust binary (under 2 MB), no browser engine, no GPU, no game loop.
+* Native Rust binary with embedded art, no browser engine, no GPU, no game loop.
 * Redraws once a second (plus a few frames when a value jumps, if animation is on), only the
   small widget rectangles, and sends only those to the screen. The scene and card are drawn once per layout (and once a day for the moon phase).
 * Stops drawing a monitor while a maximised or fullscreen window covers it (games, video).
@@ -169,7 +177,7 @@ Other options:
 ```
 idleframe --snapshot <dir> [--monitors 2560x1440,1080x1920] [--seconds 10]
 idleframe --config <file>
-idleframe --theme ridge|lunar|starfield|mono|sigil|thorn|seraph|nova|liquid|mercury
+idleframe --theme liquid|liquid2|tide|veil|mercury|vesper|reliquary|nocturne|lunar|aurora|ridge|starfield|mono|axis|fold
 idleframe --settings
 idleframe --autostart on|off
 idleframe --help

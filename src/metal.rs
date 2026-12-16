@@ -563,7 +563,7 @@ impl Metal {
         let scene = Scene::build(self, size);
         let env = Env::studio(look.seed);
         let top = scene.zmax + 2.0;
-        let (base, max) = (rt::samples(16), rt::samples(48));
+        let (base, max) = (16, 48);
         let mut px = vec![(0u32, 0.0f32, 0.0f32); w * h];
         // returns (tone-mapped colour, raw luminance)
         let trace = |x: f32, y: f32, k: usize| -> Option<(V3, f32)> {

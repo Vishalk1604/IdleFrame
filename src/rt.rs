@@ -168,24 +168,6 @@ thread_local! {
     static QUIET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-thread_local! {
-    static DRAFT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Quick, low-sample renders on this thread (for small previews).
-pub fn set_draft(on: bool) {
-    DRAFT.with(|d| d.set(on));
-}
-
-/// Samples a pixel: `full` normally, 4 in draft mode.
-pub fn samples(full: usize) -> usize {
-    if DRAFT.with(|d| d.get()) {
-        4.min(full)
-    } else {
-        full
-    }
-}
-
 /// Mark this thread as a background renderer: its workers run at idle priority.
 pub fn set_quiet() {
     QUIET.with(|q| q.set(true));

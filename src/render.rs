@@ -12,6 +12,11 @@ use crate::theme::{CardArt, Palette, Scene, Skin, Theme};
 use chrono::{DateTime, Datelike, Local, Timelike};
 use std::path::PathBuf;
 
+mod collection;
+mod instruments;
+#[cfg(test)]
+mod proofs;
+
 pub enum CardSource {
     Art(CardArt),
     Image(PathBuf),
@@ -110,6 +115,7 @@ struct P<'a, 'b> {
     u: f32,
     fr: &'a Frame<'b>,
     skin: Skin,
+    scene: Scene,
 }
 
 /// Polished-chrome type: bright sky at the top, a hard dark horizon just
@@ -138,7 +144,7 @@ impl<'a, 'b> P<'a, 'b> {
     }
     fn disp(&mut self, x: f32, y: f32, size: f32, t: &str, col: u32) -> f32 {
         let px = self.px(size);
-        if self.skin == Skin::Chrome && col == self.c.text {
+        if self.skin == Skin::Chrome && col == self.c.text && size >= 30. {
             let cap = self.f.cap_height(Face::Display, px).max(1.0);
             let top = y - cap;
             return self.f.draw_fill(self.cv, Face::Display, px, x, y, t, 0.0, &move |_, py| chrome_at((py as f32 + 0.5 - top) / cap));
@@ -180,6 +186,10 @@ impl<'a, 'b> P<'a, 'b> {
     fn header(&mut self, r: Rect, title: &str, right: &str) {
         let y = r.y as f32 + self.px(24.0);
         let x = r.x as f32 + self.px(16.0);
+        if !matches!(self.skin, Skin::Chrome | Skin::Loose) {
+            self.instrument_header(r, title, right);
+            return;
+        }
         let dot = self.pi(6.0);
         let (mx, my, h) = (x + dot as f32 / 2.0, y - self.px(4.0), dot as f32 / 2.0 + self.px(1.0));
         if self.skin == Skin::Chrome {
@@ -202,6 +212,12 @@ impl<'a, 'b> P<'a, 'b> {
 
     /// Diamond gauge: the edge fills clockwise from the top with the load.
     fn dial(&mut self, r: Rect, value: Option<f32>, note: &str, col: u32) {
+        if matches!(self.skin, Skin::Tile | Skin::Orbit | Skin::Glass | Skin::Wave) {
+            return self.load_meter(r, value, note);
+        }
+        if self.scene == Scene::Vesper {
+            return self.sigil_meter(r,value,note);
+        }
         let (cx, cy) = (r.x as f32 + self.px(64.0), r.y as f32 + self.px(89.0));
         let frac = (value.unwrap_or(0.0) / 100.0).clamp(0.0, 1.0);
         let (rad, th) = (self.px(48.0), self.px(8.0));
@@ -291,12 +307,12 @@ impl Screen {
         let mut rng = art::Rng::new((l.w as u64) << 20 ^ l.h as u64 ^ l.index as u64);
         match t.scene {
             Scene::Ridge => ridge_lines(cv, f, &l, pal, &mut rng),
-            Scene::Lunar => lunar_lines(cv, f, &l, pal, &mut rng),
+            Scene::Lunar => lunar_lines(cv, f, &l, pal, age),
             Scene::Starfield => star_lines(cv, &l, pal, &mut rng),
-            Scene::Mono => mono_lines(cv, f, &l, pal, &mut rng),
+            Scene::Mono => mono_lines(cv, f, &l, pal),
             _ => {}
         }
-        // the skin's static parts: shadows behind loose text, rules, rails
+        // Static shadows and rules behind the live widgets.
         // chrome parts are rendered a widget at a time, so each lights only
         // its own small patch of the screen
         let mut look = crate::metal::Look::new(l.index as u64 + 7);
@@ -309,11 +325,8 @@ impl Screen {
             }
             let mut chrome = crate::metal::Metal::new();
             let r = *r;
-            match t.skin {
-                Skin::Tile => {}
-                Skin::Loose | Skin::Rail | Skin::Chrome => {
-                    scrim(cv, r, 56.0 * u, if t.skin == Skin::Chrome { 0.5 } else { 0.34 });
-                }
+            if t.skin!=Skin::Tile && !(t.scene==Scene::Axis && *w==Widget::Clock) {
+                scrim(cv, r, 56.0 * u, if t.skin == Skin::Chrome { 0.5 } else { 0.34 });
             }
             if *w == Widget::Clock {
                 if t.skin == Skin::Chrome {
@@ -333,12 +346,7 @@ impl Screen {
                     cv.hline(r.x, r.x + (r.w as f32 * 0.72) as i32, r.y, pal.line);
                     cv.fill(Rect::new(r.x, r.y, (26.0 * u) as i32, (1.6 * u).max(1.0) as i32), pal.faint);
                 }
-                Skin::Rail => {
-                    let x = r.x - (14.0 * u) as i32;
-                    cv.vline(x, r.y, r.bottom(), pal.line);
-                    cv.fill(Rect::new(x - (1.0 * u) as i32, r.y, (3.0 * u).max(2.0) as i32, (22.0 * u) as i32), pal.dim);
-                    cv.hline(x, x + (6.0 * u) as i32, r.bottom(), pal.faint);
-                }
+
                 Skin::Chrome => {
                     // a blade along the top, thorn brackets on two corners
                     crate::sigil::rule(&mut chrome, (x0 + 6.0 * u, y0 + 1.0 * u), (x0 + r.w as f32 * 0.86, y0 + 1.0 * u), 3.4 * u);
@@ -346,28 +354,9 @@ impl Screen {
                     let (cx, dir) = if right_side { (x0 + r.w as f32, 1.0) } else { (x0, -1.0) };
                     crate::sigil::bracket(&mut chrome, cx + dir * 6.0 * u, r.bottom() as f32 + 6.0 * u, 26.0 * u, (dir, 1.0));
                 }
-                Skin::Tile => {}
+                _ => {}
             }
             chrome.render(cv, look);
-        }
-        if t.skin == Skin::Chrome {
-            if !matches!(t.scene, Scene::Thorn | Scene::Liquid | Scene::Mercury) {
-                // the axis everything mirrors about
-                // broken wherever a widget sits on it
-                let x = l.w / 2;
-                let clear = (24.0 * u) as i32;
-                let mut y = (l.h as f32 * 0.04) as i32;
-                let end = (l.h as f32 * 0.96) as i32;
-                let step = (7.0 * u).max(3.0) as i32;
-                while y < end {
-                    let under = cv.px[(y * cv.w + x) as usize];
-                    let lit = (under >> 16 & 255).max(under >> 8 & 255) > 48;
-                    if !lit && !l.widgets.iter().any(|(_, r)| x >= r.x - clear && x < r.right() + clear && y >= r.y - clear && y < r.bottom() + clear) {
-                        cv.blend(x, y, pal.line, 255);
-                    }
-                    y += step;
-                }
-            }
         }
         // footer
         let foot = format!("IDLEFRAME / {} / {}·{}", t.name.to_uppercase(), l.index + 1, l.count);
@@ -409,7 +398,7 @@ impl Screen {
                 }
             }
             self.canvas.set_clip(r);
-            let mut p = P { cv: &mut self.canvas, f, c: &t.pal, u, fr, skin: t.skin };
+            let mut p = P { cv: &mut self.canvas, f, c: &t.pal, u, fr, skin: t.skin, scene: t.scene };
             let hover = self.hover.filter(|h| h.0 == w).map_or(0.0, |h| h.1);
             if w != Widget::Clock {
                 if t.skin == Skin::Tile {
@@ -420,6 +409,7 @@ impl Screen {
             }
             match w {
                 Widget::Clock => clock(&mut p, r),
+                Widget::Cpu | Widget::Gpu if matches!(t.skin,Skin::Gothic|Skin::Minimal|Skin::Flow|Skin::Horizon) => p.device(r,w==Widget::Gpu),
                 Widget::Cpu => cpu(&mut p, r),
                 Widget::Gpu => gpu(&mut p, r),
                 Widget::System => system(&mut p, r),
@@ -504,46 +494,16 @@ fn ridge_lines(cv: &mut Canvas, f: &mut Fonts, l: &MonitorLayout, pal: &Palette,
     }
 }
 
-/// Where the lunar scene puts the moon (keep in step with theme.rs).
-fn moon_at(l: &MonitorLayout) -> (f32, f32, f32) {
-    crate::theme::lunar_moon(l)
-}
-
-/// Lunar: bearing rays out of the moon and leaders from each widget to the
-/// orbit ring.
-fn lunar_lines(cv: &mut Canvas, f: &mut Fonts, l: &MonitorLayout, pal: &Palette, rng: &mut art::Rng) {
-    let u = l.u;
-    let (cx, cy, r) = moon_at(l);
-    let toward_left = cx > l.w as f32 / 2.0;
-    for k in 0..4 {
-        let base = if toward_left { 180.0 } else { 0.0 };
-        let deg: f32 = base + [-34.0, -12.0, 15.0, 38.0][k] + rng.range(-4.0, 4.0);
-        let a = deg.to_radians();
-        let (dx, dy) = (a.cos(), -a.sin());
-        let (r0, r1) = (r * 1.75, r * rng.range(2.3, 3.1));
-        let (x0, y0, x1, y1) = (cx + dx * r0, cy + dy * r0, cx + dx * r1, cy + dy * r1);
-        cv.line_aa(x0, y0, x1, y1, pal.line);
-        let lab = format!("{:03.0}°", (360.0 + 90.0 - deg).rem_euclid(360.0));
-        f.draw(cv, Face::Mono, 8.0 * u, x1 + 4.0 * u, y1 + 3.0 * u, &lab, pal.faint, 1.2 * u);
+/// Degree labels and a caption outside the illuminated surface.
+fn lunar_lines(cv: &mut Canvas, f: &mut Fonts, l: &MonitorLayout, pal: &Palette, age: f32) {
+    let (cx, cy, r) = crate::theme::lunar_moon(l);
+    let u = r / 318.;
+    for i in 0..12 {
+        let (s, c) = (i as f32 * std::f32::consts::PI / 6.).sin_cos();
+        f.draw_center(cv, Face::Mono, 11. * u, cx + 1.342 * r * s, cy - 1.342 * r * c + 4. * u, &format!("{:03}°", i * 30), pal.dim, u);
     }
-    let ring = r * 1.32;
-    for (w, rc) in &l.widgets {
-        if *w == Widget::Card {
-            continue;
-        }
-        let y = rc.y as f32 + 24.0 * u;
-        let dy = y - cy;
-        if dy.abs() >= ring * 0.95 {
-            continue;
-        }
-        let ex = cx - (ring * ring - dy * dy).sqrt() * if toward_left { 1.0 } else { -1.0 };
-        let sx = if toward_left { rc.right() as f32 + 14.0 * u } else { rc.x as f32 - 14.0 * u };
-        if (ex > sx) != toward_left {
-            continue;
-        }
-        cv.hdash(sx.min(ex) as i32, sx.max(ex) as i32, y as i32, 1, (3.0 * u) as i32, pal.line);
-        cv.fill(Rect::new(ex as i32 - 1, y as i32 - 1, 3, 3), pal.dim);
-    }
+    let phase = format!("{}    /    {:.1}% LIT    /    DAY {:.1}", art::moon_phase_name(age), 100. * art::moon_illumination(age), age * 29.53);
+    f.draw_center(cv, Face::Mono, 12. * u, cx, cy + 1.54 * r, &phase, pal.dim, 2. * u);
 }
 
 /// Starfield: the widgets joined up like a constellation, and a couple of
@@ -592,19 +552,20 @@ fn star_lines(cv: &mut Canvas, l: &MonitorLayout, pal: &Palette, rng: &mut art::
         let (x, y) = (rng.range(0.2, 0.8) * l.w as f32, rng.range(0.08, 0.4) * l.h as f32);
         let len = rng.range(0.08, 0.16) * l.w as f32;
         let a: f32 = rng.range(0.35, 0.6);
-        let steps = (len / 2.0) as i32;
+        let steps = (len*a.cos()).ceil() as i32;
         for k in 0..steps {
             let t = k as f32 / steps as f32;
             let (px, py) = (x - a.cos() * len * t, y - a.sin() * len * t);
             let v = 150.0 * (1.0 - t).powf(1.6);
-            cv.blend(px as i32, py as i32, art::gray(v), 255);
+            cv.blend(px.round() as i32, py.floor() as i32, art::gray(v), ((1.-py.fract())*255.) as u32);
+            cv.blend(px.round() as i32, py.floor() as i32+1, art::gray(v), (py.fract()*255.) as u32);
         }
     }
 }
 
 /// Mono: the block's edges carried right across the screen as cut lines,
 /// with crop marks and its size.
-fn mono_lines(cv: &mut Canvas, f: &mut Fonts, l: &MonitorLayout, pal: &Palette, rng: &mut art::Rng) {
+fn mono_lines(cv: &mut Canvas, f: &mut Fonts, l: &MonitorLayout, pal: &Palette) {
     let u = l.u;
     let block: Vec<Rect> = l.widgets.iter().filter(|w| w.0 != Widget::Card).map(|w| w.1).collect();
     if block.is_empty() {
@@ -624,30 +585,32 @@ fn mono_lines(cv: &mut Canvas, f: &mut Fonts, l: &MonitorLayout, pal: &Palette, 
         cv.cross(x, y, (7.0 * u) as i32, pal.faint);
     }
     f.draw(cv, Face::Mono, 8.5 * u, (x1 + g) as f32 + 8.0 * u, (y1 + g) as f32 + 14.0 * u, &format!("{} × {} PX", x1 - x0, y1 - y0), pal.faint, 1.2 * u);
-    // a couple more cuts on the grid, off the block
-    let step = ((28.0 * u).round() as i32).max(10);
-    for _ in 0..2 {
-        let gx = ((rng.range(0.55, 0.95) * l.w as f32) as i32 / step) * step + step / 2;
-        let gy = ((rng.range(0.2, 0.9) * l.h as f32) as i32 / step) * step + step / 2;
-        cv.vdash(gx, 0, l.h - 1, 1, (3.0 * u) as i32, 0x161616);
-        cv.hdash(0, l.w - 1, gy, 1, (3.0 * u) as i32, 0x161616);
-        cv.cross(gx, gy, (5.0 * u) as i32, pal.label);
-        f.draw(cv, Face::Mono, 8.0 * u, gx as f32 + 7.0 * u, gy as f32 - 6.0 * u, &format!("{:04}·{:04}", gx, gy), pal.faint, 1.2 * u);
-    }
 }
 
 // ------------------------------------------------------------------ card
 
 fn draw_card(cv: &mut Canvas, f: &mut Fonts, pal: &Palette, r: Rect, u: f32, src: &CardSource, now: DateTime<Local>, seed: u32) {
-    cv.grad_fill(r, mix(pal.tiles[2], 0xffffff, 7), pal.tiles[2], 240);
-    cv.frame(r, 1, 0xffffff, 34, 12);
+    if let CardSource::Art(kind @ (CardArt::Phases | CardArt::Calendar | CardArt::Ripple | CardArt::Rosette | CardArt::Year | CardArt::Compass)) = src {
+        cv.set_clip(r);
+        instruments::almanac(cv, f, pal, r, u, *kind, now);
+        cv.reset_clip();
+        return;
+    }
+    let sigil = matches!(src, CardSource::Art(CardArt::Sigil));
+    if !sigil {
+        cv.grad_fill(r, mix(pal.tiles[2], 0xffffff, 7), pal.tiles[2], 240);
+        cv.frame(r, 1, 0xffffff, 34, 12);
+    }
     let pad = (12.0 * u) as i32;
     let side = r.w - 2 * pad;
     let a = Rect::new(r.x + pad, r.y + pad, side, side);
-    cv.fill(a, 0x040404);
+    if !sigil {
+        cv.fill(a, 0x040404);
+    }
     let (cx, cy) = (a.x as f32 + side as f32 / 2.0, a.y as f32 + side as f32 / 2.0);
     let age = art::moon_age(now.timestamp());
     let (title, sub, info) = match src {
+        CardSource::Art(CardArt::Phases | CardArt::Calendar | CardArt::Ripple | CardArt::Rosette | CardArt::Year | CardArt::Compass) => unreachable!(),
         CardSource::Art(CardArt::Moon) => {
             cv.set_clip(a);
             art::stars(cv, a, 0.5, seed as u64 + 5, None);
@@ -675,7 +638,8 @@ fn draw_card(cv: &mut Canvas, f: &mut Fonts, pal: &Palette, r: Rect, u: f32, src
             look.glints = 3;
             m.render(cv, look);
             cv.reset_clip();
-            (format!("SIGIL {day:03}"), "A NEW MARK EVERY DAY".to_string(), now.format("%d.%m.%Y").to_string())
+            f.draw_center(cv, Face::Mono, 11. * u, cx, a.bottom() as f32 + 16. * u, &format!("SIGIL   /   {day:03}"), pal.dim, 2. * u);
+            return;
         }
         CardSource::Image(p) => {
             match art::load_card_image(p, side as u32, side as u32, true) {
@@ -715,10 +679,20 @@ fn clock(p: &mut P, r: Rect) {
         (if h == 0 { 12 } else { h }, if now.hour() < 12 { "AM" } else { "PM" })
     };
     let time = if cfg.clock_24h { format!("{:02}:{:02}", h, now.minute()) } else { format!("{}:{:02}", h, now.minute()) };
+    if matches!(p.skin,Skin::Gothic|Skin::Minimal|Skin::Flow|Skin::Horizon) {
+        return p.collection_clock(r,&time,ampm);
+    }
+    if p.scene == Scene::Veil {
+        return p.wave_clock(r, &time, ampm);
+    }
+    if matches!(p.skin, Skin::Tile | Skin::Orbit | Skin::Glass | Skin::Wave) {
+        p.instrument_clock(r,&time,ampm);
+        return;
+    }
     let centred = p.skin == Skin::Chrome;
     let base = r.y as f32 + p.px(118.0);
     let mut size = 150.0;
-    let maxw = r.w as f32 * 0.8;
+    let maxw = r.w as f32 * if cfg.show_seconds && !ampm.is_empty() { 0.68 } else { 0.77 };
     while size > 60.0 && p.f.measure(Face::Display, p.px(size), &time, 0.0) > maxw {
         size -= 4.0;
     }
@@ -774,10 +748,10 @@ fn minis(p: &mut P, r: Rect, items: &[(&str, String, &str, u32)]) {
     let val_y = r.y as f32 + p.px(84.0);
     for (i, (l, v, unit, col)) in items.iter().enumerate() {
         let x = r.x as f32 + p.px(132.0 + i as f32 * 102.0);
-        p.mono(x, lab_y, 8.5, l, p.c.label);
+        p.mono(x, lab_y, 10., l, p.c.label);
         let w = p.disp(x, val_y, 23.0, v, *col);
         if *v != DASH && !unit.is_empty() {
-            p.mono(x + w + p.px(3.0), val_y, 8.5, unit, p.c.label);
+            p.mono(x + w + p.px(3.0), val_y, 9.5, unit, p.c.label);
         }
     }
 }
@@ -805,14 +779,29 @@ fn cpu(p: &mut P, r: Rect) {
         let hh = p.pi(42.0);
         let x0 = r.x + p.pi(132.0);
         let ww = r.w - p.pi(148.0);
-        let gap = p.pi(2.0);
-        let bw = ((ww - gap * (n - 1)) as f32 / n as f32).max(1.0);
-        for (i, v) in s.cpu_cores.iter().enumerate() {
-            let bx = (x0 as f32 + i as f32 * (bw + gap as f32)).round() as i32;
-            p.cv.fill_alpha(Rect::new(bx, y0, bw.round() as i32, hh), p.c.line, 200);
-            let fh = (hh as f32 * v / 100.0).round().max(2.0) as i32;
-            let col = if *v > 85.0 { p.c.text } else { p.c.accent };
-            p.cv.grad_fill(Rect::new(bx, y0 + hh - fh, bw.round() as i32, fh), col, mix(col, p.c.line, 110), 255);
+        let count = n.min(ww.max(1));
+        for i in 0..count {
+            let bx = x0 + i * ww / count;
+            let width = ((i + 1) * ww / count - i * ww / count - p.pi(2.)).max(1);
+            let v = s.cpu_cores[(i * n / count) as usize..((i + 1) * n / count) as usize].iter().copied().fold(0., f32::max);
+            let col = if v > 85. { p.c.text } else { p.c.accent };
+            if p.skin == Skin::Tile {
+                for j in 0..8 {
+                    let on = v > j as f32 * 12.5;
+                    p.cv.fill(Rect::new(bx, y0 + (7 - j) * hh / 8, width, (hh / 8 - p.pi(1.)).max(1)), if on { col } else { p.c.line });
+                }
+            } else if p.skin == Skin::Orbit {
+                let x = bx + width / 2;
+                let y = y0 + hh - (hh as f32 * v / 100.) as i32;
+                p.cv.vline(x, y0, y0 + hh, p.c.line);
+                p.cv.vline(x, y, y0 + hh, col);
+                let rad = p.px(2.2).min(width as f32 / 2.);
+                p.cv.ring(x as f32, y as f32, rad / 2., rad, 1., col);
+            } else {
+                p.cv.fill_alpha(Rect::new(bx, y0, width, hh), p.c.line, 200);
+                let fh = (hh as f32 * v / 100.).round().max(2.) as i32;
+                p.cv.grad_fill(Rect::new(bx, y0 + hh - fh, width, fh), col, mix(col, p.c.line, 110), 255);
+            }
         }
     }
 }
@@ -862,6 +851,10 @@ fn gpu(p: &mut P, r: Rect) {
 }
 
 fn system(p: &mut P, r: Rect) {
+    if matches!(p.skin, Skin::Orbit | Skin::Glass | Skin::Minimal) {
+        p.memory_orbit(r);
+        return;
+    }
     let s = p.fr.snap;
     p.header(r, "SYSTEM", &format!("UP {}", fmt_uptime(s.uptime_secs)));
     let x = r.x as f32 + p.px(16.0);
@@ -896,6 +889,10 @@ fn system(p: &mut P, r: Rect) {
 }
 
 fn activity(p: &mut P, r: Rect) {
+    if matches!(p.skin, Skin::Orbit | Skin::Wave | Skin::Gothic | Skin::Minimal) {
+        p.traces(r);
+        return;
+    }
     let s = p.fr.snap;
     let h = p.fr.hist;
     p.header(r, "LOAD · 3 MIN", "CPU + GPU (GRAY)");
@@ -952,14 +949,14 @@ fn peaks(p: &mut P, r: Rect) {
                 _ => format!("{:.0}{unit}", pv.value),
             }
         };
-        p.mono(x, y, 8.5, name, p.c.label);
+        p.mono(x, y, 10., name, p.c.label);
         let vc = match k {
             PeakKind::CpuTemp | PeakKind::GpuTemp => temp_color(p.c, Some(pv.value)),
             _ => p.c.text,
         };
         p.mono(x + p.px(44.0), y, 11.0, &v, vc);
         if let Some((h, m)) = pv.at {
-            p.mono_r(x + cw - p.px(14.0), y, 8.5, &format!("{h:02}:{m:02}"), p.c.faint);
+            p.mono_r(x + cw - p.px(14.0), y, 9.5, &format!("{h:02}:{m:02}"), p.c.label);
         }
     }
 }

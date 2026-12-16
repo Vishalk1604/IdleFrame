@@ -67,12 +67,7 @@ impl Canvas {
     pub fn new(w: i32, h: i32) -> Self {
         let w = w.max(1);
         let h = h.max(1);
-        Canvas {
-            w,
-            h,
-            px: vec![0; (w * h) as usize],
-            clip: Rect::new(0, 0, w, h),
-        }
+        Canvas { w, h, px: vec![0; (w * h) as usize], clip: Rect::new(0, 0, w, h) }
     }
 
     pub fn bounds(&self) -> Rect {
@@ -180,19 +175,15 @@ impl Canvas {
     /// Anti-aliased line (Xiaolin Wu), used for graph strokes.
     pub fn line_aa(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, c: u32) {
         let steep = (y1 - y0).abs() > (x1 - x0).abs();
-        let (mut x0, mut y0, mut x1, mut y1) = if steep {
-            (y0, x0, y1, x1)
-        } else {
-            (x0, y0, x1, y1)
-        };
+        let (mut x0, mut y0, mut x1, mut y1) = if steep { (y0, x0, y1, x1) } else { (x0, y0, x1, y1) };
         if x0 > x1 {
             std::mem::swap(&mut x0, &mut x1);
             std::mem::swap(&mut y0, &mut y1);
         }
         let dx = x1 - x0;
         let grad = if dx.abs() < 1e-6 { 0.0 } else { (y1 - y0) / dx };
-        let mut y = y0;
         let xs = x0.round() as i32;
+        let mut y = y0 + (xs as f32 - x0) * grad;
         let xe = x1.round() as i32;
         for x in xs..=xe {
             let fy = y.floor();
@@ -207,6 +198,78 @@ impl Canvas {
                 self.blend(x, fy as i32 + 1, c, a2);
             }
             y += grad;
+        }
+    }
+
+    /// A closed stroke with round joins. Take maximum coverage across
+    /// adjacent segments so the joins don't leave bright specks.
+    pub fn loop_aa(&mut self, pts: &[(f32, f32)], width: f32, col: u32) {
+        let reach = width * 0.5 + 0.5;
+        let bounds = |axis: fn(&(f32, f32)) -> f32| {
+            let min = pts.iter().map(axis).fold(f32::INFINITY, f32::min);
+            let max = pts.iter().map(axis).fold(f32::NEG_INFINITY, f32::max);
+            ((min - reach).floor() as i32, (max + reach).ceil() as i32)
+        };
+        if pts.len() < 2 {
+            return;
+        }
+        let (x0, x1) = bounds(|p| p.0);
+        let (y0, y1) = bounds(|p| p.1);
+        let b = Rect::new(x0, y0, x1 - x0, y1 - y0).intersect(&self.clip);
+        if b.is_empty() {
+            return;
+        }
+        let mut coverage = vec![0u8; (b.w * b.h) as usize];
+        for (&(x, y), &(tx, ty)) in pts.iter().zip(pts.iter().cycle().skip(1)) {
+            let (dx, dy) = (tx - x, ty - y);
+            let inv = (dx * dx + dy * dy).max(1e-8).recip();
+            for j in b.y.max((y.min(ty) - reach).floor() as i32)..b.bottom().min((y.max(ty) + reach).ceil() as i32) {
+                for i in b.x.max((x.min(tx) - reach).floor() as i32)..b.right().min((x.max(tx) + reach).ceil() as i32) {
+                    let (u, v) = (i as f32 + 0.5 - x, j as f32 + 0.5 - y);
+                    let t = ((u * dx + v * dy) * inv).clamp(0., 1.);
+                    let dist = ((u - t * dx).powi(2) + (v - t * dy).powi(2)).sqrt();
+                    let a = &mut coverage[((j - b.y) * b.w + i - b.x) as usize];
+                    *a = (*a).max(((reach - dist).clamp(0., 1.) * 255.).round() as u8);
+                }
+            }
+        }
+        for (j, row) in coverage.chunks(b.w as usize).enumerate() {
+            for (i, &a) in row.iter().enumerate() {
+                if a != 0 {
+                    self.blend(b.x + i as i32, b.y + j as i32, col, a as u32);
+                }
+            }
+        }
+    }
+
+    /// Annulus with fractional coverage at both edges. Zero angle is noon.
+    pub fn ring(&mut self, cx: f32, cy: f32, radius: f32, width: f32, progress: f32, col: u32) {
+        if progress <= 0.0 {
+            return;
+        }
+        let outer = radius + width / 2.;
+        let inner = (radius - width / 2.).max(0.);
+        let reach = (outer + 1.).ceil() as i32;
+        let b = Rect::new(cx as i32 - reach, cy as i32 - reach, 2 * reach + 1, 2 * reach + 1).intersect(&self.clip);
+        let arc = std::f32::consts::TAU * progress;
+        for y in b.y..b.bottom() {
+            let dy = y as f32 + 0.5 - cy;
+            let skip = ((inner - 1.).max(0.).powi(2) - dy * dy).max(0.).sqrt();
+            for x in (b.x..b.right().min((cx - skip).ceil() as i32)).chain(b.x.max((cx + skip).ceil() as i32)..b.right()) {
+                let dx = x as f32 + 0.5 - cx;
+                let d = (dx * dx + dy * dy).sqrt();
+                let mut a = (outer - d + 0.5).clamp(0., 1.);
+                if inner > 0. {
+                    a -= (inner - d + 0.5).clamp(0., 1.);
+                }
+                if progress < 1. && a > 0. {
+                    let angle = dx.atan2(-dy).rem_euclid(std::f32::consts::TAU);
+                    a *= ((arc - angle) * d + 0.5).clamp(0., 1.);
+                }
+                if a > 0. {
+                    self.blend(x, y, col, (255. * a).round() as u32);
+                }
+            }
         }
     }
 
@@ -246,7 +309,8 @@ impl Canvas {
             y0 = y0.min(p.1);
             y1 = y1.max(p.1);
         }
-        let b = Rect::new(x0.floor() as i32, y0.floor() as i32, (x1.ceil() - x0.floor()) as i32 + 1, (y1.ceil() - y0.floor()) as i32 + 1).intersect(&self.clip);
+        let b = Rect::new(x0.floor() as i32, y0.floor() as i32, (x1.ceil() - x0.floor()) as i32 + 1, (y1.ceil() - y0.floor()) as i32 + 1)
+            .intersect(&self.clip);
         if b.is_empty() {
             return;
         }

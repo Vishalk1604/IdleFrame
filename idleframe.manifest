@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="IdleFrame" version="0.7.1.0"/>
+  <assemblyIdentity type="win32" name="IdleFrame" version="0.8.0.0"/>
   <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
     <application>
       <!-- Windows 8, 8.1, 10/11: required for layered child windows (24H2+ desktop) -->

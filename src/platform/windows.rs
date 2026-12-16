@@ -204,8 +204,8 @@ unsafe fn tray_menu(hwnd: HWND) -> usize {
     let sep = |m: HMENU| AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
     item(menu, 0, ID_SETTINGS, "Settings…");
     let sub = CreatePopupMenu();
-    for (i, (_, label)) in crate::theme::THEMES.iter().enumerate() {
-        item(sub, check(i == st.theme), ID_THEME0 + i, label);
+    for (i, entry) in crate::theme::THEMES.iter().enumerate() {
+        item(sub, check(i == st.theme), ID_THEME0 + i, entry.title);
     }
     let tl = wide("Theme");
     AppendMenuW(menu, MF_POPUP, sub as usize, tl.as_ptr());
@@ -884,7 +884,7 @@ pub fn run(mut app: App, mut want_settings: bool) {
         // art being ray traced in the background: (finished, then rebuild rather than restyle)
         let mut art: Option<(std::sync::Arc<std::sync::atomic::AtomicBool>, bool)> = startup_art;
         'outer: loop {
-            let theme = crate::theme::THEMES.iter().position(|t| t.0 == app.theme.name).unwrap_or(0);
+            let theme = crate::theme::THEMES.iter().position(|t| t.name == app.theme.name).unwrap_or(0);
             MENU.with(|m| m.set(MenuState { theme, paused }));
             let motion = app.cfg.motion && !(battery && app.cfg.battery_saver) && !paused;
 
@@ -917,7 +917,7 @@ pub fn run(mut app: App, mut want_settings: bool) {
                 ID_CARDS => action = Some(Action::OpenCards),
                 ID_UPDATES => action = Some(Action::Updates),
                 c if c >= ID_THEME0 && c < ID_THEME0 + crate::theme::THEMES.len() => {
-                    let name = crate::theme::THEMES[c - ID_THEME0].0;
+                    let name = crate::theme::THEMES[c - ID_THEME0].name;
                     action = Some(Action::Set("theme", toml::Value::String(name.into())));
                 }
                 _ => {}
@@ -958,7 +958,7 @@ pub fn run(mut app: App, mut want_settings: bool) {
                     DestroyWindow(host);
                 }
                 // handled inside the settings window
-                Some(Action::Tab(_) | Action::Ui(_) | Action::ApplyDisplay(_) | Action::KeepDisplay | Action::RevertDisplay) => {}
+                Some(Action::Category(_) | Action::Tab(_) | Action::Ui(_) | Action::ApplyDisplay(_) | Action::KeepDisplay | Action::RevertDisplay) => {}
                 None => {}
             }
             if std::mem::take(&mut want_settings) {

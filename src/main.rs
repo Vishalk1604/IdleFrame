@@ -334,7 +334,8 @@ USAGE: idleframe [options]
 
   (no options)            run as the live wallpaper
   --config <file>         use this config file instead of the default
-  --theme <name>          ridge, lunar, starfield, mono, sigil, thorn, seraph, nova, liquid or mercury
+  --theme <name>          liquid, liquid2, tide, veil, mercury, lunar, aurora, ridge,
+                          starfield, mono, axis, fold, reliquary, nocturne or vesper
   --settings              open the settings window (Windows)
   --snapshot <dir>        render each monitor once to <dir>/idleframe-N.bmp and exit
   --monitors <spec>       with --snapshot/--export: fake monitors, e.g. 2560x1440,1080x1920
