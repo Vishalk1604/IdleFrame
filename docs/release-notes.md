@@ -1,6 +1,6 @@
 ## 15 dark wallpapers for Windows and Linux
 
-IdleFrame v0.8.0 adds a scrollable theme gallery, new ways to read your system stats and layouts designed for portrait monitors. On Windows, open **Wallpaper** from the tray and filter by Liquid Metal, Cybersigilism, Minimal or Night Sky.
+IdleFrame v0.8.1 adds a Windows installer. v0.8.0 added a scrollable theme gallery, new ways to read your system stats and layouts designed for portrait monitors. On Windows, open **Wallpaper** from the tray and filter by Liquid Metal, Cybersigilism, Minimal or Night Sky.
 
 ![Liquid2 with a polished silver background and live CPU, GPU and memory widgets](https://raw.githubusercontent.com/Vishalk1604/IdleFrame/v0.8.0/docs/theme-liquid2.png)
 
@@ -14,9 +14,13 @@ IdleFrame v0.8.0 adds a scrollable theme gallery, new ways to read your system s
 
 [Browse all 15 themes](https://github.com/Vishalk1604/IdleFrame/tree/v0.8.0#theme-gallery) · [See the new gallery](https://github.com/Vishalk1604/IdleFrame/blob/v0.8.0/docs/settings.png) · [Compare changes since v0.7.1](https://github.com/Vishalk1604/IdleFrame/compare/v0.7.1...v0.8.0)
 
+### New in v0.8.1: a Windows installer
+
+`IdleFrame-Setup.exe` installs IdleFrame for your account (no administrator prompt), adds it to the Start menu and to **Settings › Apps › Installed apps** with an uninstaller, and can start it with Windows. Running it over an existing copy updates it in place and keeps your settings.
+
 ### Download and update
 
-- **Windows 10 and 11** — Download `IdleFrame.exe` from Assets. Quit the previous version from the tray before replacing it. The executable is unsigned and may trigger SmartScreen.
+- **Windows 10 and 11** — Download and run `IdleFrame-Setup.exe` from Assets. It closes a running IdleFrame and replaces it. Or use the portable `IdleFrame.exe`: quit the previous version from the tray before replacing it. Both are unsigned and may trigger SmartScreen.
 - **Linux x86-64** — Extract `idleframe-linux-x86_64.tar.gz` and run `./idleframe` in X11. This build was tested on a virtual X server. For Wayland, see [wallpaper export](https://github.com/Vishalk1604/IdleFrame/blob/v0.8.0/docs/guide.md#linux-and-wayland).
 - **Checksums** — Use `SHA256SUMS.txt` to [verify the download](https://github.com/Vishalk1604/IdleFrame/blob/v0.8.0/docs/guide.md#verify-a-download).
 

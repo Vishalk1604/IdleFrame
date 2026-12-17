@@ -2,7 +2,7 @@
 
 IdleFrame is a free, open-source desktop wallpaper that shows **CPU, NVIDIA GPU and RAM usage** behind your icons. Check temperatures, power draw, network traffic and disk activity at a glance. The clock and graphs update over dark artwork that fits each screen, including 4K and portrait monitors.
 
-**[Download for Windows](https://github.com/Vishalk1604/IdleFrame/releases/latest/download/IdleFrame.exe)** · **[Download for Linux x64](https://github.com/Vishalk1604/IdleFrame/releases/latest/download/idleframe-linux-x86_64.tar.gz)** · [Release notes and checksums](https://github.com/Vishalk1604/IdleFrame/releases/latest)
+**[Download the Windows installer](https://github.com/Vishalk1604/IdleFrame/releases/latest/download/IdleFrame-Setup.exe)** · [portable exe](https://github.com/Vishalk1604/IdleFrame/releases/latest/download/IdleFrame.exe) · **[Download for Linux x64](https://github.com/Vishalk1604/IdleFrame/releases/latest/download/idleframe-linux-x86_64.tar.gz)** · [Release notes and checksums](https://github.com/Vishalk1604/IdleFrame/releases/latest)
 
 ![IdleFrame Liquid2 live wallpaper with a clock, CPU and GPU graphs and memory usage over polished silver](docs/theme-liquid2.png)
 
@@ -12,7 +12,7 @@ IdleFrame is a free, open-source desktop wallpaper that shows **CPU, NVIDIA GPU 
 
 ### Windows 10 and 11
 
-1. Save `IdleFrame.exe` in a permanent folder and run it. No installer is required. The executable is unsigned, so SmartScreen may show a warning. You can compare the file's [SHA-256 checksum](docs/guide.md#verify-a-download) with the release.
+1. Run `IdleFrame-Setup.exe`. It installs for your account only (no administrator prompt), adds IdleFrame to the Start menu and to **Settings › Apps › Installed apps**, and can start it with Windows. Uninstall it from Installed apps like any other program; your settings are kept. Installing a newer version over it updates it in place. Prefer no installer? Save the portable `IdleFrame.exe` in a permanent folder and run it instead. Both are unsigned, so SmartScreen may show a warning. You can compare the file's [SHA-256 checksum](docs/guide.md#verify-a-download) with the release.
 2. Click the IdleFrame tray icon and open **Wallpaper**. Scroll through the previews or choose a category. Select a theme to apply it immediately.
 3. Adjust the widgets, clock, accent colour and temperature units. Enable **Start with Windows** if you want IdleFrame at sign-in.
 
