@@ -42,8 +42,32 @@ impl Output {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Profile {
     pub name: String,
+    /// A colour tint over every screen while this mode is on (none: no tint).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tint: Option<Tint>,
     #[serde(default, rename = "output")]
     pub outputs: Vec<Output>,
+}
+
+/// A colour wash over the screens, like Windows' Screen tint: each channel
+/// is turned down towards the colour, by `strength` (0 none, 1 full).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tint {
+    /// 0xRRGGBB.
+    pub color: u32,
+    pub strength: f32,
+}
+
+/// The tint colours offered, warmest first.
+pub const TINTS: [(&str, u32); 6] = [("Amber", 0xffa040), ("Soft yellow", 0xffd27a), ("Red", 0xff5a4a), ("Rose", 0xff8fb0), ("Green", 0x8fe09a), ("Blue", 0x8fb8ff)];
+
+impl Tint {
+    /// Per-channel scale factors (r, g, b).
+    pub fn gains(&self) -> [f32; 3] {
+        let s = self.strength.clamp(0.0, 1.0);
+        let c = [(self.color >> 16 & 255) as f32 / 255.0, (self.color >> 8 & 255) as f32 / 255.0, (self.color & 255) as f32 / 255.0];
+        c.map(|v| 1.0 - s * (1.0 - v))
+    }
 }
 
 /// What a monitor can do, remembered from when it was last on so a mode can
@@ -61,6 +85,9 @@ pub struct Known {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Displays {
+    /// The tint IdleFrame has on now, put back when it starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_tint: Option<Tint>,
     #[serde(default, rename = "profile")]
     pub profiles: Vec<Profile>,
     #[serde(default, rename = "monitor")]
@@ -123,6 +150,9 @@ pub fn same_layout(a: &Profile, b: &Profile) -> bool {
         v.sort_by(|x, y| x.key.cmp(&y.key));
         v
     };
+    if a.tint != b.tint {
+        return false;
+    }
     let (a, b) = (on(a), on(b));
     if a.is_empty() || a.len() != b.len() {
         return false;
@@ -235,7 +265,7 @@ mod tests {
     #[test]
     fn normalize_keeps_offset_and_closes_gap() {
         // a portrait screen left of the main one, 300 px higher, with a gap
-        let mut p = Profile { name: "t".into(), outputs: vec![out("a", 100, 50, 1920, 1080, 0, true), out("b", -1200, -250, 1920, 1080, 90, false)] };
+        let mut p = Profile { name: "t".into(), tint: None, outputs: vec![out("a", 100, 50, 1920, 1080, 0, true), out("b", -1200, -250, 1920, 1080, 90, false)] };
         normalize(&mut p);
         assert_eq!((p.outputs[0].x, p.outputs[0].y), (0, 0));
         assert_eq!((p.outputs[1].x, p.outputs[1].y), (-1080, -300));
@@ -243,7 +273,7 @@ mod tests {
 
     #[test]
     fn same_layout_ignores_origin() {
-        let a = Profile { name: "a".into(), outputs: vec![out("a", 0, 0, 1920, 1080, 0, true), out("b", -1080, -300, 1920, 1080, 90, false)] };
+        let a = Profile { name: "a".into(), tint: None, outputs: vec![out("a", 0, 0, 1920, 1080, 0, true), out("b", -1080, -300, 1920, 1080, 90, false)] };
         let mut b = a.clone();
         b.name = "b".into();
         assert!(same_layout(&a, &b));

@@ -6,3 +6,5 @@ mod win_settings;
 pub mod x11;
 #[cfg(windows)]
 pub mod display;
+#[cfg(windows)]
+pub mod tint;

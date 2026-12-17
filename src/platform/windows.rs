@@ -861,6 +861,10 @@ pub fn run(mut app: App, mut want_settings: bool) {
             Some((app.prewarm(&monitors()), true))
         };
         refresh_autostart();
+        // the tint of the display mode last switched to
+        if let Some(t) = crate::display::Displays::load().active_tint {
+            super::tint::set(Some(t));
+        }
         // clean copies of the theme art, for use anywhere else
         std::thread::spawn(crate::plates::export_clean);
         if !crate::config::settings_path().exists() {

@@ -472,12 +472,13 @@ fn main() {
                 let mut b = now.clone();
                 b.name = "Games: second screen only".into();
                 for o in &mut b.outputs {
-                    o.enabled = !o.primary;
+                    o.enabled = !o.name.starts_with("Built-in");
                     o.primary = o.enabled;
                     o.rotation = 0;
                     o.hdr = o.enabled;
                 }
-                st.disp.preview(now, known, vec![a, b]);
+                b.tint = Some(display::Tint { color: display::TINTS[0].1, strength: 0.4 });
+                st.disp.preview(now, known, vec![b, a]);
                 let mut cv = canvas::Canvas::new((ui::WIDTH as f32 * s) as i32, (ui::HEIGHT as f32 * s) as i32);
                 st.draw(&mut cv, &mut app.fonts, &app.cfg, false, None, false, s);
                 let p = std::path::Path::new(&dir).join("settings-display.bmp");
@@ -492,6 +493,14 @@ fn main() {
     if args.iter().any(|a| a == "--displays") {
         // show the display layout as IdleFrame reads it
         match platform::display::current() {
+            Some((p, _)) if args.iter().any(|a| a == "--tint-test") => {
+                // developer check: an amber tint for a few seconds, then the mode's own
+                let mut q = p.clone();
+                q.tint = Some(display::Tint { color: display::TINTS[0].1, strength: 0.5 });
+                println!("tint on: {}", platform::tint::set(q.tint));
+                std::thread::sleep(std::time::Duration::from_secs(4));
+                println!("tint off: {}", platform::tint::set(None));
+            }
             Some((p, _)) if args.iter().any(|a| a == "--flip-test") => {
                 // developer check: turn the side screen landscape and back
                 let orig = p.clone();

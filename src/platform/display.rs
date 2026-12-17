@@ -179,13 +179,18 @@ pub fn current() -> Option<(Profile, Vec<Known>)> {
                 outs.push(Output { key, name, enabled: false, primary: false, x: 0, y: 0, width: 1920, height: 1080, rotation: 0, hz: 60.0, hdr: false });
             }
         }
-        Some((Profile { name: "Current".into(), outputs: outs }, known))
+        Some((Profile { name: "Current".into(), tint: crate::display::Displays::load().active_tint, outputs: outs }, known))
     }
 }
 
 /// Switch to a saved mode. Screens in it that aren't connected are skipped.
 pub fn apply(p: &Profile) -> Result<(), String> {
-    set(p, false)
+    let r = set(p, false);
+    // the mode's tint, or none
+    if !super::tint::apply(p.tint) && p.tint.is_some() {
+        return r.and(Err("Windows refused the screen tint".into()));
+    }
+    r
 }
 
 /// Whether Windows would accept a mode, without switching to it.

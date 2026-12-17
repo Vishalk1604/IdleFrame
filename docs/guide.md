@@ -57,6 +57,8 @@ The first list belongs to the primary monitor. Other monitors follow in order of
 
 Open **Display** and click **Save current layout**. For each saved mode, drag the screens into position and choose which are active. You can select a primary display, orientation, resolution, refresh rate and HDR where supported.
 
+Each mode can also have a **screen tint**: switch it on, pick a colour (amber, soft yellow, red, rose, green or blue) and set the strength. Switching to the mode puts the tint on; switching to a mode without one takes it off, along with the HDR and layout changes. The tint covers every screen and lasts while IdleFrame runs; it comes back when IdleFrame starts. It is IdleFrame's own tint: Windows' **Accessibility › Screen tint** can only be switched by hand (Windows applies changes made any other way only after you sign out), so turn that one off and let your modes handle the tint, or the two add up.
+
 ![IdleFrame display settings with saved desktop layouts and monitor controls](settings-display.png)
 
 Switch from the Display tab or **Display mode** in the tray menu. The change persists immediately. If the pointer appears sideways or clicks land in the wrong place after a rotation, choose **Display mode → Reset screens**. This cycles the displays and reloads the pointer. Modes are stored in `displays.toml` next to the settings.

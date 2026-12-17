@@ -1,6 +1,6 @@
 ## 15 dark wallpapers for Windows and Linux
 
-IdleFrame v0.8.1 adds a Windows installer. v0.8.0 added a scrollable theme gallery, new ways to read your system stats and layouts designed for portrait monitors. On Windows, open **Wallpaper** from the tray and filter by Liquid Metal, Cybersigilism, Minimal or Night Sky.
+IdleFrame v0.8.2 adds screen tint to display modes, v0.8.1 a Windows installer. v0.8.0 added a scrollable theme gallery, new ways to read your system stats and layouts designed for portrait monitors. On Windows, open **Wallpaper** from the tray and filter by Liquid Metal, Cybersigilism, Minimal or Night Sky.
 
 ![Liquid2 with a polished silver background and live CPU, GPU and memory widgets](https://raw.githubusercontent.com/Vishalk1604/IdleFrame/v0.8.0/docs/theme-liquid2.png)
 
@@ -13,6 +13,10 @@ IdleFrame v0.8.1 adds a Windows installer. v0.8.0 added a scrollable theme galle
 - **Display layouts** — Portrait screens reserve space above the stats for the artwork. The eight silver and chrome themes use 3840 × 3840 originals with a native 4K landscape crop.
 
 [Browse all 15 themes](https://github.com/Vishalk1604/IdleFrame/tree/v0.8.0#theme-gallery) · [See the new gallery](https://github.com/Vishalk1604/IdleFrame/blob/v0.8.0/docs/settings.png) · [Compare changes since v0.7.1](https://github.com/Vishalk1604/IdleFrame/compare/v0.7.1...v0.8.0)
+
+### New in v0.8.2: screen tint in display modes
+
+Each display mode can now keep a screen tint: on or off, its colour and its strength. Switching modes changes the tint together with HDR, orientation and the rest. Turn off Windows' own *Screen tint* (Accessibility) and let your modes handle it: Windows can only switch that one by hand. [How display modes work](https://github.com/Vishalk1604/IdleFrame/blob/main/docs/guide.md#windows-display-modes)
 
 ### New in v0.8.1: a Windows installer
 

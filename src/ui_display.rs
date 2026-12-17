@@ -22,6 +22,9 @@ pub enum Ui {
     Resolution(i32),
     Refresh(i32),
     Hdr,
+    TintOn,
+    TintColor(u32),
+    TintStrength(i32),
 }
 
 /// A screen being dragged in the preview: which, where it was grabbed (in
@@ -69,7 +72,7 @@ impl DisplayTab {
     /// For pictures of the window: show these modes without touching the
     /// saved file.
     pub fn preview(&mut self, now: Profile, known: Vec<crate::display::Known>, modes: Vec<Profile>) {
-        self.file = Displays { profiles: modes, known };
+        self.file = Displays { profiles: modes, known, active_tint: None };
         self.loaded = true;
         self.dry = true;
         self.now = Some(now);
@@ -107,6 +110,7 @@ impl DisplayTab {
         }
         let mut p = now;
         p.name = name;
+        p.tint = self.file.active_tint;
         self.file.profiles.push(p);
         self.sel = self.file.profiles.len() - 1;
         self.screen = 0;
@@ -165,8 +169,24 @@ impl DisplayTab {
                     self.editing = Some(p.name.clone());
                 }
             }
+            Ui::TintOn | Ui::TintColor(_) | Ui::TintStrength(_) => self.edit_tint(u),
             _ => self.edit_screen(u),
         }
+    }
+
+    fn edit_tint(&mut self, u: Ui) {
+        let Some(p) = self.file.profiles.get_mut(self.sel) else { return };
+        let t = p.tint.unwrap_or(display::Tint { color: display::TINTS[0].1, strength: 0.4 });
+        p.tint = match u {
+            Ui::TintOn => match p.tint {
+                Some(_) => None,
+                None => Some(t),
+            },
+            Ui::TintColor(c) => Some(display::Tint { color: c, ..t }),
+            Ui::TintStrength(d) => Some(display::Tint { strength: ((t.strength * 10.0).round() + d as f32).clamp(1.0, 10.0) / 10.0, ..t }),
+            _ => p.tint,
+        };
+        self.write();
     }
 
     fn edit_screen(&mut self, u: Ui) {
@@ -385,8 +405,41 @@ impl State {
         button(f, cv, apply, "Switch to it", true);
         hits.push((apply, Action::ApplyDisplay(p.clone())));
 
+        // ---- the mode's tint: on/off, colour, strength
+        let ty = 152.0;
+        f.draw(cv, Face::Mono, px(11.0), px(x0), px(ty + 20.0), "Screen tint", TEXT, px(0.4));
+        let tog = rect(x0 + 110.0, ty + 6.0, 40.0, 21.0);
+        let on_t = p.tint.is_some();
+        cv.fill(tog, if on_t { accent } else { TRACK });
+        cv.fill(rect(x0 + 113.0 + if on_t { 19.0 } else { 0.0 }, ty + 9.0, 15.0, 15.0), if on_t { 0x0c0c0c } else { 0x9a9a9a });
+        hits.push((rect(x0, ty, 156.0, 34.0), Action::Ui(Ui::TintOn)));
+        if let Some(t) = p.tint {
+            for (j, (_, c)) in display::TINTS.iter().enumerate() {
+                let r = rect(x0 + 168.0 + j as f32 * 28.0, ty + 5.0, 22.0, 22.0);
+                if t.color == *c || hot(r) {
+                    cv.frame(r, px(1.5).round() as i32, *c, 255, 255);
+                }
+                cv.fill(r.inset(px(if t.color == *c { 4.0 } else { 5.0 }) as i32), *c);
+                hits.push((r, Action::Ui(Ui::TintColor(*c))));
+            }
+            let sx = x0 + w0 - 150.0;
+            let all = rect(sx, ty + 3.0, 150.0, 28.0);
+            cv.fill(all, TRACK);
+            f.draw_center(cv, Face::Mono, px(10.0), all.x as f32 + all.w as f32 / 2.0, all.y as f32 + px(19.0), &format!("{} %", (t.strength * 100.0).round()), TEXT, px(0.4));
+            for (j, (sym, d)) in [("‹", -1), ("›", 1)].into_iter().enumerate() {
+                let r = rect(sx + j as f32 * 116.0, ty + 3.0, 34.0, 28.0);
+                if hot(r) {
+                    cv.fill_alpha(r.inset(px(3.0) as i32), 0xffffff, 22);
+                }
+                f.draw_center(cv, Face::Mono, px(14.0), r.x as f32 + r.w as f32 / 2.0, r.y as f32 + px(20.0), sym, DIM, 0.0);
+                hits.push((r, Action::Ui(Ui::TintStrength(d))));
+            }
+        } else {
+            f.draw(cv, Face::Mono, px(8.5), px(x0 + 168.0), px(ty + 21.0), "OFF IN THIS MODE", FAINT, px(1.0));
+        }
+
         // ---- the arrangement, dragged like in Windows Settings
-        let area = rect(x0, 154.0, w0, 210.0);
+        let area = rect(x0, 194.0, w0, 170.0);
         cv.fill(area, 0x101010);
         cv.frame(area, 1, 0xffffff, 18, 10);
         let on: Vec<(usize, &Output)> = p.outputs.iter().enumerate().filter(|(_, o)| o.enabled).collect();
@@ -462,7 +515,7 @@ impl State {
             hits.push((r, Action::Ui(Ui::Screen(i))));
         }
         cv.reset_clip();
-        f.draw(cv, Face::Mono, px(8.5), px(x0 + 10.0), px(154.0 + 200.0), "DRAG TO ARRANGE  ·  SCREENS SNAP EDGE TO EDGE", FAINT, px(1.0));
+        f.draw(cv, Face::Mono, px(8.5), px(x0 + 10.0), px(194.0 + 160.0), "DRAG TO ARRANGE  ·  SCREENS SNAP EDGE TO EDGE", FAINT, px(1.0));
 
         // ---- one tab per screen
         let tabs_y = 376.0;
@@ -601,7 +654,7 @@ mod tests {
 
     #[test]
     fn edits_and_drag() {
-        let now = Profile { name: "now".into(), outputs: vec![out("side", -1080, -325, 90, false), out("main", 0, 0, 0, true)] };
+        let now = Profile { name: "now".into(), tint: None, outputs: vec![out("side", -1080, -325, 90, false), out("main", 0, 0, 0, true)] };
         let known = vec![crate::display::Known { key: "side".into(), name: "side".into(), modes: vec![(1920, 1080, 144000), (1920, 1080, 60000), (1280, 720, 60000)], hdr: true }];
         let mut st = State::new();
         st.tab = 1;
@@ -662,5 +715,13 @@ mod tests {
         st.disp.key('\r');
         assert_eq!(st.disp.file.profiles[0].name, "Games");
         assert!(crate::display::same_layout(&now, &now));
+        st.disp.handle(Ui::TintOn);
+        st.disp.handle(Ui::TintColor(crate::display::TINTS[2].1));
+        st.disp.handle(Ui::TintStrength(2));
+        let t = st.disp.file.profiles[0].tint.unwrap();
+        assert_eq!(t.color, crate::display::TINTS[2].1);
+        assert!((t.strength - 0.6).abs() < 1e-4);
+        st.disp.handle(Ui::TintOn);
+        assert!(st.disp.file.profiles[0].tint.is_none());
     }
 }
