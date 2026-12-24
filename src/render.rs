@@ -312,51 +312,9 @@ impl Screen {
             Scene::Mono => mono_lines(cv, f, &l, pal),
             _ => {}
         }
-        // Static shadows and rules behind the live widgets.
-        // chrome parts are rendered a widget at a time, so each lights only
-        // its own small patch of the screen
-        let mut look = crate::metal::Look::new(l.index as u64 + 7);
-        look.glints = 1;
-        look.glow = 0.35;
-        look.shadow = 0.45;
-        for (w, r) in &l.widgets {
-            if *w == Widget::Card {
-                continue;
-            }
-            let mut chrome = crate::metal::Metal::new();
-            let r = *r;
-            if t.skin!=Skin::Tile && !(t.scene==Scene::Axis && *w==Widget::Clock) {
-                scrim(cv, r, 56.0 * u, if t.skin == Skin::Chrome { 0.5 } else { 0.34 });
-            }
-            if *w == Widget::Clock {
-                if t.skin == Skin::Chrome {
-                    // mirrored blades under the time
-                    let (cx, y) = (clock_mid(&l, r), r.y as f32 + 140.0 * u);
-                    let half = r.w as f32 * 0.46;
-                    crate::sigil::needle(&mut chrome, (cx - 10.0 * u, y), (cx - half, y), 4.2 * u, crate::sigil::Taper::Blade, 0.0);
-                    crate::sigil::needle(&mut chrome, (cx + 10.0 * u, y), (cx + half, y), 4.2 * u, crate::sigil::Taper::Blade, 0.0);
-                    crate::sigil::spark(&mut chrome, cx, y, 6.0 * u, 13.0 * u, 1.0 * u);
-                    chrome.render(cv, look);
-                }
-                continue;
-            }
-            let (x0, y0) = (r.x as f32, r.y as f32);
-            match t.skin {
-                Skin::Loose => {
-                    cv.hline(r.x, r.x + (r.w as f32 * 0.72) as i32, r.y, pal.line);
-                    cv.fill(Rect::new(r.x, r.y, (26.0 * u) as i32, (1.6 * u).max(1.0) as i32), pal.faint);
-                }
-
-                Skin::Chrome => {
-                    // a blade along the top, thorn brackets on two corners
-                    crate::sigil::rule(&mut chrome, (x0 + 6.0 * u, y0 + 1.0 * u), (x0 + r.w as f32 * 0.86, y0 + 1.0 * u), 3.4 * u);
-                    let right_side = r.x + r.w / 2 > l.w / 2;
-                    let (cx, dir) = if right_side { (x0 + r.w as f32, 1.0) } else { (x0, -1.0) };
-                    crate::sigil::bracket(&mut chrome, cx + dir * 6.0 * u, r.bottom() as f32 + 6.0 * u, 26.0 * u, (dir, 1.0));
-                }
-                _ => {}
-            }
-            chrome.render(cv, look);
+        // (plates have them baked into the cached picture)
+        if !crate::theme::baked(t, &l) {
+            decorate(cv, t, &l);
         }
         // footer
         let foot = format!("IDLEFRAME / {} / {}·{}", t.name.to_uppercase(), l.index + 1, l.count);
@@ -365,7 +323,7 @@ impl Screen {
 
         // the art card is static
         if let Some((_, r)) = l.widgets.iter().find(|w| w.0 == Widget::Card) {
-            draw_card(cv, f, pal, *r, u, card, now, l.index as u32);
+            draw_card(cv, f, t, &l, *r, card, now);
         }
 
         // remember the scene under each live widget
@@ -430,6 +388,56 @@ impl Screen {
 /// Middle of the clock's content (chrome clocks are centred in their box).
 fn clock_mid(_l: &MonitorLayout, r: Rect) -> f32 {
     r.x as f32 + r.w as f32 / 2.0
+}
+
+/// Static shadows and rules behind the live widgets.
+pub fn decorate(cv: &mut Canvas, t: &Theme, l: &MonitorLayout) {
+    let (u, pal) = (l.u, &t.pal);
+    // chrome parts are rendered a widget at a time, so each lights only
+    // its own small patch of the screen
+    let mut look = crate::metal::Look::new(l.index as u64 + 7);
+    look.glints = 1;
+    look.glow = 0.35;
+    look.shadow = 0.45;
+    for (w, r) in &l.widgets {
+        if *w == Widget::Card {
+            continue;
+        }
+        let mut chrome = crate::metal::Metal::new();
+        let r = *r;
+        if t.skin!=Skin::Tile && !(t.scene==Scene::Axis && *w==Widget::Clock) {
+            scrim(cv, r, 56.0 * u, if t.skin == Skin::Chrome { 0.5 } else { 0.34 });
+        }
+        if *w == Widget::Clock {
+            if t.skin == Skin::Chrome {
+                // mirrored blades under the time
+                let (cx, y) = (clock_mid(l, r), r.y as f32 + 140.0 * u);
+                let half = r.w as f32 * 0.46;
+                crate::sigil::needle(&mut chrome, (cx - 10.0 * u, y), (cx - half, y), 4.2 * u, crate::sigil::Taper::Blade, 0.0);
+                crate::sigil::needle(&mut chrome, (cx + 10.0 * u, y), (cx + half, y), 4.2 * u, crate::sigil::Taper::Blade, 0.0);
+                crate::sigil::spark(&mut chrome, cx, y, 6.0 * u, 13.0 * u, 1.0 * u);
+                chrome.render(cv, look);
+            }
+            continue;
+        }
+        let (x0, y0) = (r.x as f32, r.y as f32);
+        match t.skin {
+            Skin::Loose => {
+                cv.hline(r.x, r.x + (r.w as f32 * 0.72) as i32, r.y, pal.line);
+                cv.fill(Rect::new(r.x, r.y, (26.0 * u) as i32, (1.6 * u).max(1.0) as i32), pal.faint);
+            }
+
+            Skin::Chrome => {
+                // a blade along the top, thorn brackets on two corners
+                crate::sigil::rule(&mut chrome, (x0 + 6.0 * u, y0 + 1.0 * u), (x0 + r.w as f32 * 0.86, y0 + 1.0 * u), 3.4 * u);
+                let right_side = r.x + r.w / 2 > l.w / 2;
+                let (cx, dir) = if right_side { (x0 + r.w as f32, 1.0) } else { (x0, -1.0) };
+                crate::sigil::bracket(&mut chrome, cx + dir * 6.0 * u, r.bottom() as f32 + 6.0 * u, 26.0 * u, (dir, 1.0));
+            }
+            _ => {}
+        }
+        chrome.render(cv, look);
+    }
 }
 
 /// Darken softly behind loose text so it reads over the art.
@@ -589,7 +597,30 @@ fn mono_lines(cv: &mut Canvas, f: &mut Fonts, l: &MonitorLayout, pal: &Palette) 
 
 // ------------------------------------------------------------------ card
 
-fn draw_card(cv: &mut Canvas, f: &mut Fonts, pal: &Palette, r: Rect, u: f32, src: &CardSource, now: DateTime<Local>, seed: u32) {
+/// The square the card's picture fills.
+pub fn card_square(r: Rect, u: f32) -> Rect {
+    let pad = (12.0 * u) as i32;
+    Rect::new(r.x + pad, r.y + pad, r.w - 2 * pad, r.w - 2 * pad)
+}
+
+/// The day's sigil in chrome, over whatever is in `a`.
+pub fn paint_sigil(cv: &mut Canvas, a: Rect, day: u32, seed: u32) {
+    let side = a.w as f32;
+    let (cx, cy) = (a.x as f32 + side / 2.0, a.y as f32 + side / 2.0);
+    let s = (day as u64) << 8 | seed as u64;
+    let mut m = crate::sigil::crest(s);
+    let (x0, y0, x1, y1) = m.bounds();
+    let k = side * 0.86 / (x1 - x0).max(y1 - y0);
+    m.place(k, cx - (x0 + x1) / 2.0 * k, cy - (y0 + y1) / 2.0 * k);
+    let mut look = crate::metal::Look::new(s);
+    look.glints = 3;
+    cv.set_clip(a);
+    m.render(cv, look);
+    cv.reset_clip();
+}
+
+fn draw_card(cv: &mut Canvas, f: &mut Fonts, t: &Theme, l: &MonitorLayout, r: Rect, src: &CardSource, now: DateTime<Local>) {
+    let (pal, u, seed) = (&t.pal, l.u, l.index as u32);
     if let CardSource::Art(kind @ (CardArt::Phases | CardArt::Calendar | CardArt::Ripple | CardArt::Rosette | CardArt::Year | CardArt::Compass)) = src {
         cv.set_clip(r);
         instruments::almanac(cv, f, pal, r, u, *kind, now);
@@ -603,7 +634,7 @@ fn draw_card(cv: &mut Canvas, f: &mut Fonts, pal: &Palette, r: Rect, u: f32, src
     }
     let pad = (12.0 * u) as i32;
     let side = r.w - 2 * pad;
-    let a = Rect::new(r.x + pad, r.y + pad, side, side);
+    let a = card_square(r, u);
     if !sigil {
         cv.fill(a, 0x040404);
     }
@@ -628,16 +659,7 @@ fn draw_card(cv: &mut Canvas, f: &mut Fonts, pal: &Palette, r: Rect, u: f32, src
         }
         CardSource::Art(CardArt::Sigil) => {
             let day = now.ordinal();
-            cv.set_clip(a);
-            let s = (day as u64) << 8 | seed as u64;
-            let mut m = crate::sigil::crest(s);
-            let (x0, y0, x1, y1) = m.bounds();
-            let k = side as f32 * 0.86 / (x1 - x0).max(y1 - y0);
-            m.place(k, cx - (x0 + x1) / 2.0 * k, cy - (y0 + y1) / 2.0 * k);
-            let mut look = crate::metal::Look::new(s);
-            look.glints = 3;
-            m.render(cv, look);
-            cv.reset_clip();
+            crate::theme::draw_sigil(t, cv, l, a, day);
             f.draw_center(cv, Face::Mono, 11. * u, cx, a.bottom() as f32 + 16. * u, &format!("SIGIL   /   {day:03}"), pal.dim, 2. * u);
             return;
         }
@@ -656,11 +678,11 @@ fn draw_card(cv: &mut Canvas, f: &mut Fonts, pal: &Palette, r: Rect, u: f32, src
     cv.corners(a.inset(-(3.0 * u) as i32), (8.0 * u) as i32, pal.faint);
     let x = (r.x + pad) as f32;
     let mut y = a.bottom() as f32 + 36.0 * u;
-    let mut t = title;
-    while t.len() > 2 && f.measure(Face::Display, 24.0 * u, &t, 0.0) > side as f32 {
-        t.pop();
+    let mut name = title;
+    while name.len() > 2 && f.measure(Face::Display, 24.0 * u, &name, 0.0) > side as f32 {
+        name.pop();
     }
-    f.draw(cv, Face::Display, 24.0 * u, x, y, &t, pal.text, 0.0);
+    f.draw(cv, Face::Display, 24.0 * u, x, y, &name, pal.text, 0.0);
     y += 22.0 * u;
     f.draw(cv, Face::Mono, 9.5 * u, x, y, &sub, pal.dim, 1.4 * u);
     y += 18.0 * u;

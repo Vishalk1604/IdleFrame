@@ -400,7 +400,7 @@ pub fn monitors() -> Vec<Monitor> {
 
 // ------------------------------------------------------------------ desktop layer
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Host {
     /// pre-24H2: children of the WorkerW behind the icons
     WorkerW(HWND),
@@ -565,6 +565,36 @@ impl Backend {
         }
     }
 
+    /// After a display or desktop change that left the screens as they were:
+    /// put the windows back in place and repaint. False if they have to be
+    /// rebuilt.
+    unsafe fn settle(&self, mons: &[Monitor]) -> bool {
+        let same = WALLS.with(|w| w.borrow().iter().map(|x| &x.mon).eq(mons.iter()));
+        if mons.is_empty() || !same || !self.healthy() || find_host() != self.host {
+            return false;
+        }
+        let parent = host_parent(self.host);
+        WALLS.with(|w| {
+            for wall in w.borrow().iter() {
+                let mut pt = POINT { x: wall.mon.x, y: wall.mon.y };
+                if !parent.is_null() {
+                    ScreenToClient(parent, &mut pt);
+                }
+                let (after, keep) = match self.host {
+                    Host::Progman { defview, .. } => (defview, 0),
+                    Host::TopLevel => (HWND_BOTTOM, 0),
+                    Host::WorkerW(_) => (std::ptr::null_mut(), SWP_NOZORDER),
+                };
+                SetWindowPos(wall.hwnd, after, pt.x, pt.y, wall.mon.w, wall.mon.h, SWP_NOACTIVATE | keep);
+                InvalidateRect(wall.hwnd, std::ptr::null(), 0);
+            }
+        });
+        if let Host::Progman { workerw, .. } = self.host {
+            SetWindowPos(workerw, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        true
+    }
+
     unsafe fn build(&mut self, app: &mut App) {
         self.destroy_walls();
         let mons = monitors();
@@ -670,7 +700,8 @@ impl Backend {
         self.render(app, true);
     }
 
-    unsafe fn update_covered(&self, pause: bool) {
+    /// Which walls are behind a full-screen window; true if all are.
+    unsafe fn update_covered(&self, pause: bool) -> bool {
         let fg = GetForegroundWindow();
         let mut cover: Option<RECT> = None;
         if pause && !fg.is_null() {
@@ -715,7 +746,8 @@ impl Backend {
                     None => false,
                 };
             }
-        });
+            !w.borrow().is_empty() && w.borrow().iter().all(|x| x.covered)
+        })
     }
 
     unsafe fn render(&self, app: &mut App, full: bool) {
@@ -767,7 +799,25 @@ impl Backend {
     }
 }
 
+/// Be a good neighbour: low priority and EcoQoS (efficiency mode).
+unsafe fn go_quiet() {
+    let proc_ = GetCurrentProcess();
+    SetPriorityClass(proc_, BELOW_NORMAL_PRIORITY_CLASS);
+    let state = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        StateMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+    };
+    SetProcessInformation(
+        proc_,
+        ProcessPowerThrottling,
+        &state as *const _ as *const c_void,
+        std::mem::size_of_val(&state) as u32,
+    );
+}
+
 pub fn run(mut app: App, mut want_settings: bool) {
+    let started = Instant::now();
     unsafe {
         let name = wide("Local\\IdleFrame.Singleton");
         let _mutex = CreateMutexW(std::ptr::null(), 1, name.as_ptr());
@@ -785,21 +835,6 @@ pub fn run(mut app: App, mut want_settings: bool) {
             return;
         }
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-
-        // Be a good neighbour: low priority and EcoQoS (efficiency mode).
-        let proc_ = GetCurrentProcess();
-        SetPriorityClass(proc_, BELOW_NORMAL_PRIORITY_CLASS);
-        let state = PROCESS_POWER_THROTTLING_STATE {
-            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-            ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-            StateMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-        };
-        SetProcessInformation(
-            proc_,
-            ProcessPowerThrottling,
-            &state as *const _ as *const c_void,
-            std::mem::size_of_val(&state) as u32,
-        );
 
         let hinst = GetModuleHandleW(std::ptr::null());
         let wall_class = wide("IdleFrameWall");
@@ -851,11 +886,14 @@ pub fn run(mut app: App, mut want_settings: bool) {
             hinst,
             class: wall_class.clone(),
         };
-        app.tick();
-        // show the wallpaper now if its art is cached; otherwise ray trace it
+        // the sensors can take seconds to open on a cold start: they do that
+        // on their own thread while the wallpaper goes up
+        app.open_sensors();
+        // show the wallpaper now if its art is cached; otherwise prepare it
         // in the background first
         let startup_art = if app.art_ready(&monitors()) {
             be.build(&mut app);
+            crate::log(&format!("wallpaper up in {} ms", started.elapsed().as_millis()));
             None
         } else {
             Some((app.prewarm(&monitors()), true))
@@ -866,7 +904,10 @@ pub fn run(mut app: App, mut want_settings: bool) {
             super::tint::set(Some(t));
         }
         // clean copies of the theme art, for use anywhere else
-        std::thread::spawn(crate::plates::export_clean);
+        std::thread::spawn(|| {
+            crate::rt::idle_priority();
+            crate::plates::export_clean();
+        });
         if !crate::config::settings_path().exists() {
             // first run: show the settings so people know they are there
             app.set("welcomed", toml::Value::Boolean(true));
@@ -883,11 +924,19 @@ pub fn run(mut app: App, mut want_settings: bool) {
         let mut next_tick = Instant::now();
         let mut next_hover = Instant::now();
         let mut battery = on_battery();
+        let mut hidden = false; // every screen is behind a full-screen window
 
         let mut msg: MSG = std::mem::zeroed();
         // art being ray traced in the background: (finished, then rebuild rather than restyle)
         let mut art: Option<(std::sync::Arc<std::sync::atomic::AtomicBool>, bool)> = startup_art;
+        // full speed until everything is up, then low priority and EcoQoS
+        let mut quiet = false;
         'outer: loop {
+            let arrived = app.sensors_arrived();
+            if !quiet && !app.opening() && art.is_none() {
+                quiet = true;
+                go_quiet();
+            }
             let theme = crate::theme::THEMES.iter().position(|t| t.name == app.theme.name).unwrap_or(0);
             MENU.with(|m| m.set(MenuState { theme, paused }));
             let motion = app.cfg.motion && !(battery && app.cfg.battery_saver) && !paused;
@@ -1017,7 +1066,11 @@ pub fn run(mut app: App, mut want_settings: bool) {
                 if now >= t {
                     REBUILD_AT.with(|r| r.set(None));
                     let mons = monitors();
-                    if app.art_ready(&mons) {
+                    if be.settle(&mons) {
+                        // nothing really changed (a game switching modes, a
+                        // new wallpaper picture): the windows stay
+                        last_mons = mons;
+                    } else if app.art_ready(&mons) {
                         hover = None;
                         be.build(&mut app);
                         last_mons = mons;
@@ -1035,17 +1088,17 @@ pub fn run(mut app: App, mut want_settings: bool) {
                 }
             }
             let woke = WAKE.with(|w| w.replace(false));
-            if now >= next_tick || woke {
+            if now >= next_tick || woke || arrived {
+                hidden = be.update_covered(app.cfg.pause_when_covered);
                 if now >= next_tick && !paused {
                     app.tick();
-                    if motion {
+                    if motion && !hidden {
                         app.start_animation();
                     }
                     if app.take_rebuild() {
-                        schedule_rebuild(0);
+                        restyle = true; // a new day: new moon, date and card
                     }
                 }
-                be.update_covered(app.cfg.pause_when_covered);
                 app.animate();
                 if !paused {
                     be.render(&mut app, false);
@@ -1066,7 +1119,7 @@ pub fn run(mut app: App, mut want_settings: bool) {
             }
 
             // ---- hover highlight
-            if motion && now >= next_hover {
+            if motion && !hidden && now >= next_hover {
                 let under = tile_under_mouse();
                 let fading = match (hover, under) {
                     (None, None) => false,
@@ -1097,14 +1150,14 @@ pub fn run(mut app: App, mut want_settings: bool) {
             if let Some(t) = REBUILD_AT.with(|r| r.get()) {
                 until = until.min(t);
             }
-            if motion {
+            if motion && !hidden {
                 until = until.min(next_hover);
             }
             let mut wait = until.saturating_duration_since(Instant::now());
             if app.animating() {
                 wait = wait.min(Duration::from_millis(45));
             }
-            if art.is_some() {
+            if art.is_some() || app.opening() {
                 wait = wait.min(Duration::from_millis(100));
             }
             if settings.as_ref().is_some_and(|w| w.animating()) {

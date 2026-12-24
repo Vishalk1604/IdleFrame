@@ -2,7 +2,7 @@
 //! widgets cluster so they don't cover the art.
 
 use crate::art;
-use crate::canvas::Canvas;
+use crate::canvas::{Canvas, Rect};
 use crate::layout::{at, nudge, Anchor, MonitorLayout, Place, Widget as W, X, Y};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -432,7 +432,7 @@ pub fn accent_color(name: &str) -> u32 {
 }
 
 /// Bump when the plates or their shading change.
-const ART_VERSION: u32 = 9;
+const ART_VERSION: u32 = 10;
 
 /// Offline plates are cached after cropping and shading.
 fn has_plate(t: &Theme) -> bool {
@@ -463,6 +463,10 @@ fn cache_path(t: &Theme, l: &MonitorLayout) -> Option<std::path::PathBuf> {
     mix(l.w as i64);
     mix(l.h as i64);
     mix(l.index as i64);
+    // the widgets' rules and brackets are baked in too
+    mix(l.u.to_bits() as i64);
+    mix(t.pal.line as i64);
+    mix(t.pal.faint as i64);
     for (w, r) in &l.widgets {
         mix(*w as i64);
         for component in [r.x, r.y, r.w, r.h] {
@@ -476,9 +480,28 @@ fn cache_path(t: &Theme, l: &MonitorLayout) -> Option<std::path::PathBuf> {
     )
 }
 
+/// True if the cached picture already has the widgets' shadows and rules.
+pub fn baked(t: &Theme, l: &MonitorLayout) -> bool {
+    cache_path(t, l).is_some()
+}
+
+/// Where today's sigil card is cached, for the theme that has one. (It is
+/// ray traced over the plate, so it goes with this very picture.)
+fn sigil_path(t: &Theme, l: &MonitorLayout, day: u32) -> Option<std::path::PathBuf> {
+    let has = t.card == CardArt::Sigil && l.widgets.iter().any(|w| w.0 == W::Card);
+    let p = cache_path(t, l).filter(|_| has)?;
+    let stem = p.file_stem()?.to_string_lossy().into_owned();
+    Some(p.with_file_name(format!("{stem}-day{day}.png")))
+}
+
+fn today() -> u32 {
+    use chrono::Datelike;
+    chrono::Local::now().ordinal()
+}
+
 /// True when drawing this scene is quick: no ray tracing, or already cached.
 pub fn ready(t: &Theme, l: &MonitorLayout) -> bool {
-    cache_path(t, l).is_none_or(|p| p.exists())
+    cache_path(t, l).is_none_or(|p| p.exists()) && sigil_path(t, l, today()).is_none_or(|p| p.exists())
 }
 
 /// Render and cache the art for these screens, at idle priority. Run on a
@@ -492,6 +515,10 @@ pub fn prewarm(t: &Theme, layouts: &[MonitorLayout], stop: &dyn Fn() -> bool) {
         if !ready(t, l) {
             let mut cv = Canvas::new(l.w, l.h);
             draw_scene(t, &mut cv, l, 0.0);
+            let card = l.widgets.iter().find(|w| w.0 == W::Card).filter(|_| t.card == CardArt::Sigil);
+            if let Some((_, r)) = card {
+                draw_sigil(t, &mut cv, l, crate::render::card_square(*r, l.u), today());
+            }
         }
     }
 }
@@ -502,37 +529,59 @@ pub fn draw_scene(t: &Theme, cv: &mut Canvas, l: &MonitorLayout, moon_age: f32) 
     let Some(path) = cache_path(t, l) else {
         return paint_scene(t, cv, l, moon_age);
     };
-    let dir = path.parent().unwrap().to_path_buf();
-    if let Ok(img) = image::open(&path) {
-        let img = img.to_rgb8();
-        if img.width() as i32 == cv.w && img.height() as i32 == cv.h {
-            for (i, p) in img.pixels().enumerate() {
-                cv.px[i] = (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32;
-            }
-            return;
-        }
+    let all = cv.bounds();
+    if load(&path, cv, all) {
+        return;
     }
     let t0 = std::time::Instant::now();
     paint_scene(t, cv, l, moon_age);
-    crate::log(&format!(
-        "rendered {} at {}x{} in {} ms",
-        t.name,
-        l.w,
-        l.h,
-        t0.elapsed().as_millis()
-    ));
-    let _ = std::fs::create_dir_all(&dir);
-    let mut img = image::RgbImage::new(cv.w as u32, cv.h as u32);
-    for (i, p) in img.pixels_mut().enumerate() {
-        let c = cv.px[i];
-        *p = image::Rgb([(c >> 16) as u8, (c >> 8) as u8, c as u8]);
+    crate::render::decorate(cv, t, l);
+    crate::log(&format!("rendered {} at {}x{} in {} ms", t.name, l.w, l.h, t0.elapsed().as_millis()));
+    save(&path, cv, all);
+}
+
+/// The day's sigil in `a`, from the cache if it is there.
+pub fn draw_sigil(t: &Theme, cv: &mut Canvas, l: &MonitorLayout, a: Rect, day: u32) {
+    let path = sigil_path(t, l, day);
+    if path.as_ref().is_some_and(|p| load(p, cv, a)) {
+        return;
     }
+    crate::render::paint_sigil(cv, a, day, l.index as u32);
+    if let Some(p) = path {
+        save(&p, cv, a);
+    }
+}
+
+/// Fill `r` of the canvas from a cached picture of exactly that size.
+fn load(path: &std::path::Path, cv: &mut Canvas, r: Rect) -> bool {
+    let Ok(img) = image::open(path) else { return false };
+    let img = img.into_rgb8();
+    if r.is_empty() || r.intersect(&cv.bounds()) != r || (img.width() as i32, img.height() as i32) != (r.w, r.h) {
+        return false;
+    }
+    let w = cv.w as usize;
+    for (y, row) in img.as_raw().chunks_exact(r.w as usize * 3).enumerate() {
+        let at = (r.y as usize + y) * w + r.x as usize;
+        for (d, p) in cv.px[at..at + r.w as usize].iter_mut().zip(row.chunks_exact(3)) {
+            *d = (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32;
+        }
+    }
+    true
+}
+
+/// Cache `r` of the canvas as a picture.
+fn save(path: &std::path::Path, cv: &Canvas, r: Rect) {
+    let r = r.intersect(&cv.bounds());
+    let Some(dir) = path.parent().filter(|_| !r.is_empty()) else { return };
+    let _ = std::fs::create_dir_all(dir);
+    let img = image::RgbImage::from_fn(r.w as u32, r.h as u32, |x, y| {
+        let c = cv.px[(r.y as usize + y as usize) * cv.w as usize + r.x as usize + x as usize];
+        image::Rgb([(c >> 16) as u8, (c >> 8) as u8, c as u8])
+    });
     // write then rename, so a half-written file is never read back
     let tmp = path.with_extension(format!("{}.part", std::process::id()));
-    if img.save_with_format(&tmp, image::ImageFormat::Png).is_ok()
-        && std::fs::rename(&tmp, &path).is_ok()
-    {
-        prune(&dir, 24);
+    if img.save_with_format(&tmp, image::ImageFormat::Png).is_ok() && std::fs::rename(&tmp, path).is_ok() {
+        prune(dir, 24);
     } else {
         let _ = std::fs::remove_file(&tmp);
     }

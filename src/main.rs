@@ -52,7 +52,9 @@ pub struct App {
     cfg_path: Option<String>,
     pub fonts: Fonts,
     pub theme: Theme,
-    sensors: Sensors,
+    /// None until opened (cold, that can take seconds).
+    sensors: Option<Sensors>,
+    opening: Option<std::sync::mpsc::Receiver<Opened>>,
     pub hist: History,
     pub peaks: Peaks,
     pub snap: Snapshot,
@@ -109,13 +111,21 @@ fn lerp(from: &Snapshot, to: &Snapshot, t: f32) -> Snapshot {
     v
 }
 
+/// Sensors opened on another thread, with their first sample.
+struct Opened(Sensors, Snapshot);
+// SAFETY: the handles inside (PDH query, NVML device, a read-only file
+// mapping) aren't tied to the thread that opened them, and only one thread
+// has them at a time.
+unsafe impl Send for Opened {}
+
 impl App {
     pub fn new(cfg_path: Option<String>) -> Result<App, String> {
         let cfg = config::load(cfg_path.as_deref());
         let fonts = Fonts::load(&cfg.fonts.display, &cfg.fonts.mono)?;
         Ok(App {
             theme: pick_theme(&cfg),
-            sensors: Sensors::new(&cfg.sensors),
+            sensors: None,
+            opening: None,
             fonts,
             cfg,
             cfg_path,
@@ -141,7 +151,8 @@ impl App {
         }
         self.theme = pick_theme(&cfg);
         if format!("{:?}", cfg.sensors) != format!("{:?}", self.cfg.sensors) {
-            self.sensors = Sensors::new(&cfg.sensors);
+            self.sensors = Some(Sensors::new(&cfg.sensors));
+            self.opening = None;
         }
         self.cfg = cfg;
     }
@@ -181,19 +192,63 @@ impl App {
         std::mem::replace(&mut self.rebuild, false)
     }
 
+    /// Open the sensors on another thread, so the wallpaper needn't wait for
+    /// them. Until they are ready, ticks leave the readings blank.
+    pub fn open_sensors(&mut self) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let cfg = self.cfg.sensors.clone();
+        let spawned = std::thread::Builder::new().name("sensors".into()).spawn(move || {
+            let mut s = Sensors::new(&cfg);
+            let first = s.sample();
+            let _ = tx.send(Opened(s, first));
+        });
+        self.opening = spawned.is_ok().then_some(rx);
+    }
+
+    /// True while the sensors are still being opened.
+    pub fn opening(&self) -> bool {
+        self.opening.is_some()
+    }
+
+    /// Take the sensors once they are open; true when that just happened.
+    pub fn sensors_arrived(&mut self) -> bool {
+        use std::sync::mpsc::TryRecvError;
+        match self.opening.as_ref().map(|rx| rx.try_recv()) {
+            Some(Ok(Opened(s, first))) => {
+                self.sensors = Some(s);
+                self.opening = None;
+                self.take_sample(first);
+                true
+            }
+            Some(Err(TryRecvError::Disconnected)) => {
+                self.opening = None; // the next tick opens them itself
+                false
+            }
+            _ => false,
+        }
+    }
+
     /// Sample all sensors once and update history and peaks.
     pub fn tick(&mut self) {
-        self.from = self.view.clone();
-        self.snap = self.sensors.sample();
-        self.meter.update(&self.snap);
-        self.settle();
-        self.hist.push(&self.snap);
-        self.peaks.update(&self.snap, hm());
+        if self.opening.is_none() {
+            let cfg = &self.cfg.sensors;
+            let s = self.sensors.get_or_insert_with(|| Sensors::new(cfg)).sample();
+            self.take_sample(s);
+        }
         let d = chrono::Local::now().ordinal();
         if d != self.day {
             self.day = d;
             self.rebuild = true;
         }
+    }
+
+    fn take_sample(&mut self, s: Snapshot) {
+        self.from = self.view.clone();
+        self.snap = s;
+        self.meter.update(&self.snap);
+        self.settle();
+        self.hist.push(&self.snap);
+        self.peaks.update(&self.snap, hm());
     }
 
     /// Ease from the previous sample to the one just taken.
@@ -292,6 +347,42 @@ impl App {
         let fr = Frame { snap: &self.view, hist: &self.hist, peaks: &self.peaks, now: chrono::Local::now(), cfg: &self.cfg, own_w: self.meter.watts, own_wh: self.meter.lifetime_wh };
         screen.draw_dynamic(&mut self.fonts, &self.theme, &fr, which)
     }
+}
+
+fn bench(cfg_path: Option<String>) {
+    let time = |name: &str, n: u32, f: &mut dyn FnMut()| {
+        let t = std::time::Instant::now();
+        for _ in 0..n {
+            f();
+        }
+        println!("{name:<34} {:>9.2} ms", t.elapsed().as_secs_f64() * 1000.0 / n as f64);
+    };
+    let cfg = config::load(cfg_path.as_deref());
+    time("fonts", 1, &mut || drop(Fonts::load(&cfg.fonts.display, &cfg.fonts.mono)));
+    let mut sensors = None;
+    time("sensors: open", 1, &mut || sensors = Some(Sensors::new(&cfg.sensors)));
+    let mut sensors = sensors.unwrap();
+    time("sensors: first sample", 1, &mut || drop(sensors.sample()));
+    std::thread::sleep(std::time::Duration::from_millis(1000));
+    time("sensors: sample", 5, &mut || drop(sensors.sample()));
+    let Ok(mut app) = App::new(cfg_path) else { return };
+    app.tick();
+    let mons = parse_monitors("1920x1080,1080x1920");
+    for name in ["liquid2", "vesper", "ridge"] {
+        app.theme = theme::get(name);
+        time(&format!("{name}: build 2 screens (first)"), 1, &mut || drop(app.build_screens(&mons)));
+        time(&format!("{name}: build 2 screens (again)"), 3, &mut || drop(app.build_screens(&mons)));
+        let mut sc = app.build_screens(&mons);
+        time(&format!("{name}: full redraw"), 1, &mut || sc.iter_mut().for_each(|s| drop(app.render(s))));
+        time(&format!("{name}: each second"), 20, &mut || sc.iter_mut().for_each(|s| drop(app.render(s))));
+        time(&format!("{name}: animation frame"), 20, &mut || {
+            sc.iter_mut().for_each(|s| drop(app.render_some(s, &|k| matches!(k, layout::Widget::Cpu | layout::Widget::Gpu))))
+        });
+    }
+    let mut cv = canvas::Canvas::new(ui::WIDTH, ui::HEIGHT);
+    let mut st = ui::State::new();
+    time("settings window: first frame", 1, &mut || drop(st.draw(&mut cv, &mut app.fonts, &app.cfg, false, None, false, 1.0)));
+    time("settings window: next frames", 10, &mut || drop(st.draw(&mut cv, &mut app.fonts, &app.cfg, false, None, false, 1.0)));
 }
 
 /// "1920x1080,1080x1920@1920,0" -> monitors laid out left to right.
@@ -551,6 +642,12 @@ fn main() {
             }
             None => println!("couldn't read the display layout"),
         }
+        return;
+    }
+
+    // developer tool: how long each part of starting and running takes
+    if args.iter().any(|a| a == "--bench") {
+        bench(arg_value(&args, "--config"));
         return;
     }
 

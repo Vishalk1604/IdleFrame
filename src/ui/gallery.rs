@@ -180,10 +180,14 @@ impl Gallery {
             .first()
             .is_none_or(|t| t.w != size.w || t.h != size.h)
         {
-            self.thumbs = THEMES
-                .iter()
-                .map(|e| thumbnail(e.thumb, size.w, size.h))
-                .collect();
+            // a few at a time on separate threads, so the window opens at once
+            self.thumbs = std::thread::scope(|s| {
+                let jobs: Vec<_> = THEMES
+                    .chunks(THEMES.len().div_ceil(5))
+                    .map(|c| s.spawn(move || c.iter().map(|e| thumbnail(e.thumb, size.w, size.h)).collect::<Vec<_>>()))
+                    .collect();
+                jobs.into_iter().flat_map(|j| j.join().unwrap()).collect()
+            });
         }
         let viewport = rect(24., TOP, 696., HEIGHT).intersect(&cv.bounds());
         cv.set_clip(viewport);

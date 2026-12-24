@@ -72,12 +72,10 @@ pub fn export_clean() {
         }
     }
     let readme = dir.join("README.txt");
-    {
-        let _ = std::fs::write(
-            readme,
-            "IdleFrame theme art, 3840 x 3840. Liquid, Liquid2 and Mercury were rendered in Blender Cycles.\r\n\
-             Tide, Veil, Vesper, Reliquary and Nocturne were rendered in Rust. These originals contain no widgets.\r\n",
-        );
+    let text = "IdleFrame theme art, 3840 x 3840. Liquid, Liquid2 and Mercury were rendered in Blender Cycles.\r\n\
+             Tide, Veil, Vesper, Reliquary and Nocturne were rendered in Rust. These originals contain no widgets.\r\n";
+    if std::fs::read_to_string(&readme).map_or(true, |t| t != text) {
+        let _ = std::fs::write(readme, text);
     }
 }
 
